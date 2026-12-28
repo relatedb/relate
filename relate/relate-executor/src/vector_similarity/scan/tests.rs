@@ -233,3 +233,185 @@ fn extreme_magnitude_candidates_fall_back_to_exact() {
         }
     }
 }
+
+/// Cosine score of `row` against `query` through the bulk scan, and the exact
+/// kernel's score for the same inputs.
+fn scan_and_exact_cosine(query: &[f64], row: Vec<f32>) -> (Option<f64>, Option<f64>) {
+    let prepared = PreparedQuery::prepare(query);
+    let packed = VectorCoords::from_f32(row);
+    (
+        similarity_coords(StorableMetric::Cosine, &prepared, &packed),
+        similarity_coords_exact(StorableMetric::Cosine, &prepared, &packed),
+    )
+}
+
+/// Query components near 1e-30 against candidate components near 1e-16: every
+/// `q*c` product (about 1e-46) underflows to zero in the f32 lanes while the
+/// candidate norm is nonzero. The components vary per coordinate, so the pair is
+/// not parallel and the true score is not derivable from the setup: it comes
+/// from an f64 reference computed here, and sits far from the 0.5 a zero dot
+/// scores.
+#[test]
+fn a_zero_f32_dot_over_underflowing_products_scores_the_exact_cosine() {
+    for dim in [1, 8, 16, 17, 64, 65, 200] {
+        let query: Vec<f64> = (0..dim)
+            .map(|i| round_f32(1e-30 * (1 + i % 3) as f64))
+            .collect();
+        let row: Vec<f32> = (0..dim)
+            .map(|i| (1e-16 * (1 + (i * 7 + i / 5) % 5) as f64) as f32)
+            .collect();
+        let (scan, exact) = scan_and_exact_cosine(&query, row.clone());
+        // f64 reference over the f32-exact inputs, independent of the kernels.
+        let dot: f64 = query.iter().zip(&row).map(|(q, &c)| q * f64::from(c)).sum();
+        let qn = query.iter().map(|q| q * q).sum::<f64>().sqrt();
+        let cn = row
+            .iter()
+            .map(|&c| f64::from(c) * f64::from(c))
+            .sum::<f64>()
+            .sqrt();
+        let want = cosine_score(dot / (qn * cn));
+        assert!(
+            (want - 0.5).abs() > 0.1,
+            "dim={dim}: reference {want} must be distinguishable from the zero-dot score"
+        );
+        assert_eq!(
+            scan.map(f64::to_bits),
+            exact.map(f64::to_bits),
+            "dim={dim}: the bulk scan declines to the exact path"
+        );
+        let got = scan.unwrap_or_else(|| panic!("dim={dim}: the row must score"));
+        assert!(
+            (got - want).abs() < 1e-6,
+            "dim={dim}: {got} vs reference {want}"
+        );
+    }
+}
+
+/// A candidate whose squared norm sits in the f32-subnormal band (about 1e-42
+/// and 1e-44) against an ordinary-magnitude query: the norm product is far above
+/// the dot threshold, so only the squared-norm clause catches it. The f32 lanes
+/// rounded each square to a multiple of 2^-149, which moves the score by tens of
+/// percent near 1e-44. Scan matches exact bit for bit and the f64 reference.
+#[test]
+fn a_subnormal_squared_norm_candidate_scores_the_exact_cosine() {
+    for target_norm_sq in [1e-42f64, 1e-44] {
+        for dim in [8, 16, 17, 65] {
+            let query: Vec<f64> = (0..dim)
+                .map(|i| round_f32(1.0 + (i % 3) as f64 * 0.5))
+                .collect();
+            let shape: Vec<f64> = (0..dim).map(|i| 1.0 + ((i * 5) % 7) as f64).collect();
+            let k = (target_norm_sq / shape.iter().map(|s| s * s).sum::<f64>()).sqrt();
+            let row: Vec<f32> = shape.iter().map(|s| (s * k) as f32).collect();
+            let (scan, exact) = scan_and_exact_cosine(&query, row.clone());
+            let dot: f64 = query.iter().zip(&row).map(|(q, &c)| q * f64::from(c)).sum();
+            let qn = query.iter().map(|q| q * q).sum::<f64>().sqrt();
+            let cn = row
+                .iter()
+                .map(|&c| f64::from(c) * f64::from(c))
+                .sum::<f64>()
+                .sqrt();
+            let want = cosine_score(dot / (qn * cn));
+            let ctx = format!("norm_sq={target_norm_sq:e} dim={dim}");
+            assert_eq!(
+                scan.map(f64::to_bits),
+                exact.map(f64::to_bits),
+                "{ctx}: declines to the exact path"
+            );
+            let got = scan.unwrap_or_else(|| panic!("{ctx}: the row must score"));
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{ctx}: {got} vs reference {want}"
+            );
+        }
+    }
+}
+
+/// The decline rule itself: a dot is trusted only when the norm product
+/// is comfortably above the smallest normal f32.
+#[test]
+fn use_exact_keeps_orthogonal_rows_on_the_fast_path() {
+    // Orthogonal rows at ordinary magnitudes: dot == 0, norms ~1.
+    assert!(!super::use_exact(0.0, 1.0, 1.0));
+    assert!(!super::use_exact(0.0, 1e-8, 1e-8));
+    // Ordinary squared norm with a nonzero dot stays on the fast path too.
+    assert!(!super::use_exact(0.5, 1.0, 1.0));
+    // A squared norm in the subnormal band declines even with a large query.
+    assert!(super::use_exact(0.5, 1e-42, 1.0));
+    assert!(super::use_exact(0.0, 1e-44, 1.0));
+    // Norm product 1e-46 < f32::MIN_POSITIVE: the zero cannot be trusted.
+    assert!(super::use_exact(0.0, 1e-32, 1e-30));
+    // A nonzero dot (the f64 tail's share) is no better: the lanes lost the rest.
+    assert!(super::use_exact(1e-46, 1e-32, 1e-30));
+    // The pre-existing declines stand.
+    assert!(super::use_exact(f64::INFINITY, 1.0, 1.0));
+    assert!(super::use_exact(0.0, 0.0, 1.0));
+}
+
+/// Orthogonal rows at ordinary magnitudes still score exactly 0.
+#[test]
+fn orthogonal_rows_at_ordinary_magnitudes_still_score_zero_cosine() {
+    let query = vec![1.0f64, 0.0, 0.0, 0.0];
+    let (scan, exact) = scan_and_exact_cosine(&query, vec![0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(scan, Some(0.5));
+    assert_eq!(exact, Some(0.5));
+}
+
+/// A block of candidates where one row underflows and its neighbours do not:
+/// each row carries its expected score and whether it must decline to the exact
+/// kernel. A declined row matches the exact kernel bit for bit; a fast-path row
+/// stays within f32 accumulation noise of the expected value.
+#[test]
+fn an_underflowing_row_does_not_disturb_its_neighbours() {
+    let dim = 32;
+    let query = vec![1e-30f64; dim];
+    let prepared = PreparedQuery::prepare(&query);
+    // (row, declines to exact, expected score)
+    let rows: [(Vec<f32>, bool, f64); 4] = [
+        // Parallel, norm product 1e-45: declines.
+        (vec![1e-16; dim], true, 1.0),
+        // Parallel at ordinary magnitude: fast path.
+        (vec![1.0; dim], false, 1.0),
+        // Alternating signs cancel exactly: fast path, exactly 0.5.
+        (
+            (0..dim)
+                .map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
+                .collect(),
+            false,
+            0.5,
+        ),
+        // One unit coordinate: cosine 1/sqrt(dim).
+        (
+            (0..dim).map(|i| if i == 0 { 1.0 } else { 0.0 }).collect(),
+            false,
+            cosine_score(1.0 / (dim as f64).sqrt()),
+        ),
+    ];
+    for (i, (row, declines, want)) in rows.into_iter().enumerate() {
+        let packed = VectorCoords::from_f32(row);
+        let scan = similarity_coords(StorableMetric::Cosine, &prepared, &packed).expect("scored");
+        let exact =
+            similarity_coords_exact(StorableMetric::Cosine, &prepared, &packed).expect("scored");
+        if declines {
+            assert_eq!(scan.to_bits(), exact.to_bits(), "row {i}: declined row");
+        }
+        assert!((scan - want).abs() < 1e-6, "row {i}: {scan} vs {want}");
+        assert!(
+            (exact - want).abs() < 1e-6,
+            "row {i}: exact {exact} vs {want}"
+        );
+    }
+}
+
+/// Euclidean needs no decline rule for this underflow: its score
+/// `1 / (1 + d)` rounds to 1 for any `d` the f32 lanes can lose.
+#[test]
+fn euclidean_scores_agree_with_exact_for_underflowing_magnitudes() {
+    let dim = 24;
+    let query = vec![1e-30f64; dim];
+    let prepared = PreparedQuery::prepare(&query);
+    let packed = VectorCoords::from_f32(vec![1e-16f32; dim]);
+    assert_eq!(
+        similarity_coords(StorableMetric::Euclidean, &prepared, &packed),
+        similarity_coords_exact(StorableMetric::Euclidean, &prepared, &packed)
+    );
+}

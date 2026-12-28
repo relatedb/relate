@@ -23,8 +23,8 @@
 //! declines to the exact `f64` computation instead of scoring `NaN` or
 //! dropping a candidate: a query the canonical `f32`/`f16` narrowing cannot
 //! represent (non-finite, out of range, or a nonzero query underflowing to
-//! all-zero), and a candidate whose f32 lanes overflow or whose squared norm
-//! underflows to zero.
+//! all-zero), and a candidate whose f32 lane results cannot be trusted (the
+//! conditions are enumerated once, on `use_exact`).
 
 use std::sync::Arc;
 
@@ -209,10 +209,31 @@ impl ScanQuery {
 }
 
 /// Whether an f32-accumulated result needs the exact f64 fallback: a lane
-/// overflowed (`inf`) or the squared norm underflowed to zero, which for a
-/// nonzero candidate would otherwise drop or corrupt it.
-fn use_exact(dot: f64, norm_sq: f64) -> bool {
-    !dot.is_finite() || !norm_sq.is_finite() || norm_sq == 0.0
+/// overflowed (`inf`), or something the f32 lanes accumulated sits in or below
+/// the subnormal band, where it loses precision or flushes to zero.
+///
+/// The lanes accumulate the dot and the candidate's squared norm (the query
+/// norm is summed in f64 once per search). So the rule declines when
+/// - the squared norm is below the smallest normal `f32`: its squares were
+///   subnormal-rounded (tens of percent of error near `1e-44`) or flushed to
+///   zero, which also covers a nonzero candidate whose norm underflowed;
+/// - the norm product `|q| * |c|` is below the smallest normal `f32`: no
+///   coordinate product `q_i * c_i` can exceed it, so the dot (zero, or only
+///   the f64 tail's share) cannot be trusted.
+///
+/// Orthogonal rows at ordinary magnitudes keep the fast path. Above both
+/// thresholds the residual error is the subnormal rounding of the few terms
+/// that fall in the band: at most `0.5 * 2^-149` per coordinate, so the cosine
+/// error stays near `n * 6e-8` (about one f32 ulp per coordinate, bounded by
+/// the thresholds), not a fraction of the value. The euclidean accumulator
+/// needs no such rule: its score is `1 / (1 + d)` rounded to f32, which absorbs
+/// any `d` the f32 lanes can lose.
+fn use_exact(dot: f64, norm_sq: f64, query_norm: f64) -> bool {
+    let smallest_normal = f64::from(f32::MIN_POSITIVE);
+    !dot.is_finite()
+        || !norm_sq.is_finite()
+        || norm_sq < smallest_normal
+        || norm_sq.sqrt() * query_norm < smallest_normal
 }
 
 // ---------------- the exact per-row fallback (rare extremes) ----------------
@@ -242,7 +263,7 @@ fn finish_cosine(
     query_norm: f64,
     exact: impl FnOnce() -> Option<f64>,
 ) -> Option<f64> {
-    if use_exact(dot, norm_sq) {
+    if use_exact(dot, norm_sq, query_norm) {
         return exact();
     }
     cosine_from_parts(dot, norm_sq, query_norm)
