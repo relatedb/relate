@@ -16,6 +16,9 @@ use relate_storage::{CodecOpenConfig, SnapshotCodecKind};
 
 use crate::{DurabilityMode, Error, OpenOptions, Result, DEFAULT_CHECKPOINT_INTERVAL_SECS};
 
+mod reverse_maps;
+pub(crate) use reverse_maps::resolve_reverse_maps_switch;
+
 /// Read a non-blank environment value, folding unset, blank, and
 /// `VarError::NotUnicode` into `None`. The preview resolver intentionally
 /// does not use this helper: it folds `NotUnicode` into `None`, while

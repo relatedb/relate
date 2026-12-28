@@ -17,7 +17,7 @@ use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::{Error, Result};
+use crate::{Error, Result, ReverseMaps};
 
 /// The environment variable that sets the load thread count when the
 /// `load_threads` option is absent.
@@ -129,6 +129,8 @@ pub fn record_transient_lease(bytes: u64) -> TransientLease {
 struct Scope {
     threads: LoadThreads,
     tracker: Arc<OpenTransientTracker>,
+    /// Whether the RANGE indexes this load builds keep their reverse maps.
+    reverse_maps: ReverseMaps,
 }
 
 thread_local! {
@@ -156,8 +158,39 @@ pub fn with_load_scope<R>(
     tracker: Arc<OpenTransientTracker>,
     f: impl FnOnce() -> R,
 ) -> R {
-    let _scope = enter(Scope { threads, tracker });
+    let _scope = enter(Scope {
+        threads,
+        tracker,
+        reverse_maps: ReverseMaps::default(),
+    });
     f()
+}
+
+/// Run `f` with `mode` as the reverse-map mode of the load scope the calling
+/// thread is in (its thread count and tracker stay), so a RANGE index built
+/// inside — on this thread or on a load worker, which inherits the scope —
+/// takes `mode`. Outside any scope it enters a one-thread scope of its own.
+pub fn with_reverse_maps<R>(mode: ReverseMaps, f: impl FnOnce() -> R) -> R {
+    let current = SCOPE
+        .with(|scope| scope.borrow().clone())
+        .unwrap_or_else(|| Scope {
+            threads: LoadThreads(NonZeroUsize::MIN),
+            tracker: Arc::default(),
+            reverse_maps: mode,
+        });
+    let _scope = enter(Scope {
+        reverse_maps: mode,
+        ..current
+    });
+    f()
+}
+
+/// The reverse-map mode of the load scope the calling thread is in;
+/// [`ReverseMaps::Tracked`] outside any.
+pub fn current_reverse_maps() -> ReverseMaps {
+    SCOPE
+        .with(|scope| scope.borrow().as_ref().map(|s| s.reverse_maps))
+        .unwrap_or_default()
 }
 
 /// The load thread count of the scope the calling thread is in; one outside

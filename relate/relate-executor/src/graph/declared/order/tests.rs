@@ -102,7 +102,10 @@ fn unique_key_stays_one_posting_until_a_second_node() {
         st.order.get(&OrderKey::Int(1)),
         Some(Postings::One(10))
     ));
-    assert!(matches!(st.by_node.get(&10), Some(RevKeys::One(_))));
+    assert!(matches!(
+        st.reverse.tracked().unwrap().by_node.get(&10),
+        Some(RevKeys::One(_))
+    ));
     insert_order(&mut st, &Value::Int(1), 11);
     assert!(matches!(
         st.order.get(&OrderKey::Int(1)),
@@ -117,10 +120,12 @@ fn second_value_on_one_node_promotes_the_reverse_key() {
     let mut st = RangeIndex::default();
     insert_order(&mut st, &Value::Int(1), 10);
     insert_order(&mut st, &Value::Int(2), 10);
-    assert!(matches!(st.by_node.get(&10), Some(RevKeys::Many(keys)) if keys.len() == 2));
-    order_remove_node(&mut st, 10);
+    assert!(
+        matches!(st.reverse.tracked().unwrap().by_node.get(&10), Some(RevKeys::Many(keys)) if keys.len() == 2)
+    );
+    order_remove_node(&mut st, 10).unwrap();
     assert!(st.order.is_empty());
-    assert!(st.by_node.is_empty());
+    assert!(st.reverse.tracked().unwrap().by_node.is_empty());
 }
 
 #[test]
@@ -149,7 +154,7 @@ fn unordered_value_is_found_by_equality() {
     insert_order(&mut st, &list, 20);
     assert!(st.order.is_empty());
     assert_eq!(equality_ids(&st, &list), HashSet::from([20]));
-    order_remove_node(&mut st, 20);
+    order_remove_node(&mut st, 20).unwrap();
     assert!(equality_ids(&st, &list).is_empty());
 }
 
@@ -188,7 +193,7 @@ fn out_of_window_datetime_is_not_an_order_key() {
     insert_order(&mut st, &value, 7);
     assert!(st.order.is_empty());
     assert!(st.unbounded.contains(&7));
-    order_remove_node(&mut st, 7);
+    order_remove_node(&mut st, 7).unwrap();
     assert!(st.unbounded.is_empty());
 }
 
@@ -372,20 +377,126 @@ fn range_index_per_node_footprint() {
         std::mem::size_of::<OrderKey>(),
         std::mem::size_of::<Postings>()
     );
+    per_node_footprint(ReverseMaps::Tracked, N);
+}
+
+/// The fixed read-only twin of [`range_index_per_node_footprint`]: the same
+/// index with no reverse maps. Each is its own test so each runs in its own
+/// process (`--exact`): two in one process would reuse each other's freed
+/// pages and the second delta would read low.
+#[test]
+#[ignore = "measurement"]
+fn range_index_per_node_footprint_untracked() {
+    per_node_footprint(ReverseMaps::Untracked, 1_000_000);
+}
+
+fn per_node_footprint(mode: ReverseMaps, n: i64) {
     let before =
         relate_test_support::sampling::process_rss_bytes().expect("the platform reports RSS");
-    let mut st = RangeIndex::default();
-    for id in 0..N {
+    let mut st = RangeIndex::new(mode);
+    for id in 0..n {
         insert_order(&mut st, &Value::Int(id), id);
     }
     let after =
         relate_test_support::sampling::process_rss_bytes().expect("the platform reports RSS");
-    assert_eq!(st.order.len(), N as usize);
+    assert_eq!(st.order.len(), n as usize);
     println!(
-        "RSS delta {} MiB, {} bytes per indexed node",
+        "{mode:?}: RSS delta {} MiB, {} bytes per indexed node",
         (after - before) >> 20,
-        (after - before) / N as u64
+        (after - before) / n as u64
     );
+}
+
+/// A mixed-type fixture spanning the `One`/`Many` posting boundary: unique
+/// keys, a shared key, a node with two versions of its value, and the
+/// values whose reverse entry lives on the equality side.
+fn fixture_values() -> Vec<(NodeId, Value)> {
+    let zoned = |zone: &str| {
+        Value::temporal(Temporal::DateTime {
+            utc: chrono::NaiveDate::from_ymd_opt(2024, 1, 1)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap(),
+            offset: 0,
+            zone: Some(zone.into()),
+        })
+    };
+    vec![
+        (1, Value::Int(1)),
+        (2, Value::Int(1)),
+        (3, Value::Float(1.0)),
+        (4, Value::String("a".into())),
+        (4, Value::String("b".into())),
+        (5, Value::Float(f64::NAN)),
+        (6, zoned("Europe/Berlin")),
+        (7, zoned("UTC")),
+        (8, out_of_window_local_datetime()),
+        (9, Value::List(vec![Value::Int(1)].into())),
+    ]
+}
+
+#[test]
+fn an_untracked_index_posts_the_same_forward_maps_and_no_reverse_ones() {
+    let mut tracked = RangeIndex::new(ReverseMaps::Tracked);
+    let mut untracked = RangeIndex::new(ReverseMaps::Untracked);
+    for (id, value) in fixture_values() {
+        insert_order(&mut tracked, &value, id);
+        insert_order(&mut untracked, &value, id);
+    }
+    let keys = |st: &RangeIndex| {
+        st.order
+            .iter()
+            .map(|(k, p)| (k.clone(), p.copy_ids()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&tracked), keys(&untracked));
+    assert!(!keys(&untracked).is_empty());
+    assert_eq!(tracked.eq_only.len(), untracked.eq_only.len());
+    assert!(!untracked.eq_only.is_empty());
+    assert_eq!(tracked.unbounded, untracked.unbounded);
+    let held = tracked.reverse.tracked().expect("a default index tracks");
+    assert!(!held.by_node.is_empty() && !held.eq_by_node.is_empty());
+    assert!(untracked.reverse.tracked().is_none());
+}
+
+#[test]
+fn a_default_index_tracks_and_the_mode_follows_the_constructor() {
+    assert!(RangeIndex::default().reverse.tracked().is_some());
+    assert!(RangeIndex::new(ReverseMaps::Tracked)
+        .reverse
+        .tracked()
+        .is_some());
+    assert!(RangeIndex::new(ReverseMaps::Untracked)
+        .reverse
+        .tracked()
+        .is_none());
+}
+
+#[test]
+fn a_drain_on_an_untracked_index_is_the_typed_error_and_touches_nothing() {
+    let mut st = RangeIndex::new(ReverseMaps::Untracked);
+    insert_order(&mut st, &Value::Int(1), 10);
+    insert_order(&mut st, &out_of_window_local_datetime(), 11);
+    assert_eq!(order_remove_node(&mut st, 10), Err(UntrackedDrain));
+    assert_eq!(order_remove_node(&mut st, 11), Err(UntrackedDrain));
+    assert!(st.order.get(&OrderKey::Int(1)).unwrap().contains(10));
+    assert!(st.unbounded.contains(&11));
+}
+
+#[test]
+#[should_panic(expected = "a fixed read-only open never drains")]
+fn the_drain_state_refuses_an_untracked_drain_loudly() {
+    let mut st = RangeIndex::new(ReverseMaps::Untracked);
+    insert_order(&mut st, &Value::Int(1), 10);
+    st.remove_node(10);
+}
+
+#[test]
+fn a_fresh_index_takes_the_mode_of_the_load_window() {
+    assert!(RangeIndex::fresh().reverse.tracked().is_some());
+    relate_core::with_reverse_maps(ReverseMaps::Untracked, || {
+        assert!(RangeIndex::fresh().reverse.tracked().is_none());
+    });
 }
 
 fn duration_key(months: i64, days: i64, nanos: i128) -> OrderKey {
@@ -445,12 +556,12 @@ fn a_many_posting_promotes_and_demotes_with_its_membership() {
     assert!(matches!(st.order.get(&key), Some(Postings::Many(s)) if s.len() == 3));
     assert_eq!(st.order[&key].copy_ids(), vec![1, 2, 3]);
     assert_eq!(st.order[&key].lowest(), Some(1));
-    order_remove_node(&mut st, 2);
+    order_remove_node(&mut st, 2).unwrap();
     assert!(matches!(st.order.get(&key), Some(Postings::Many(s)) if s.len() == 2));
-    order_remove_node(&mut st, 1);
+    order_remove_node(&mut st, 1).unwrap();
     // Down to one member: demoted back to the inline arm.
     assert!(matches!(st.order.get(&key), Some(Postings::One(3))));
-    order_remove_node(&mut st, 3);
+    order_remove_node(&mut st, 3).unwrap();
     assert!(st.order.is_empty());
 }
 

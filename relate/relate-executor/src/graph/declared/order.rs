@@ -5,7 +5,7 @@ use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 
 use chrono::{Datelike, NaiveDateTime, NaiveTime, Timelike};
-use relate_core::{NodeId, Temporal, Value};
+use relate_core::{NodeId, ReverseMaps, Temporal, Value};
 use relate_ir::BinaryOp;
 use relate_model::canonical_key::f64_exact_i64;
 
@@ -13,6 +13,8 @@ use crate::group_key::GroupKey;
 
 use super::DrainState;
 use crate::graph::unposted::UnpostedMark;
+use reverse::{remember, Reverse, UntrackedDrain};
+pub(in crate::graph) use reverse::{RevKeys, TrackedKeys};
 
 /// Node ids posted under one key. A unique value stays a single id; a
 /// second distinct id promotes the arm to a set.
@@ -206,38 +208,6 @@ impl Postings {
     }
 }
 
-/// Keys one node was posted under. One key stays inline; a second version
-/// of the property promotes the arm to a vec.
-#[derive(Clone, Debug)]
-pub(super) enum RevKeys<T> {
-    One(T),
-    Many(Vec<T>),
-}
-
-impl<T: PartialEq + Clone> RevKeys<T> {
-    fn insert(&mut self, key: T) {
-        match self {
-            RevKeys::One(existing) if existing == &key => {}
-            RevKeys::One(existing) => {
-                let first = existing.clone();
-                *self = RevKeys::Many(vec![first, key]);
-            }
-            RevKeys::Many(keys) => {
-                if !keys.contains(&key) {
-                    keys.push(key);
-                }
-            }
-        }
-    }
-
-    fn into_vec(self) -> Vec<T> {
-        match self {
-            RevKeys::One(key) => vec![key],
-            RevKeys::Many(keys) => keys,
-        }
-    }
-}
-
 /// Which end of an ordered index a read walks toward — the one
 /// vocabulary for the extremum direction, from the aggregate's
 /// `min`/`max` ask to the step's end choice; the bool it used to be is
@@ -253,14 +223,14 @@ pub(crate) struct RangeIndex {
     /// Lookups this index served (ADR-0957).
     reads: super::super::index_reads::IndexReads,
     pub(super) order: BTreeMap<OrderKey, Postings>,
-    /// Order keys this node was posted under, so a drain removes it without
-    /// scanning every key in the index.
-    pub(super) by_node: HashMap<NodeId, RevKeys<OrderKey>>,
+    /// The per-node reverse maps a drain uses to remove one node without
+    /// scanning every key in the index — absent on a fixed read-only open,
+    /// which never drains (`RangeIndex::new`, `ReverseMaps`).
+    pub(super) reverse: Reverse,
     /// Equality postings for values whose [`OrderKey`] cannot answer `=`
     /// (lists, maps, points, uuids, temporals outside the order window, and
     /// every zoned datetime — see [`order_key_finer_than_equality`]).
     eq_only: HashMap<GroupKey, Postings>,
-    eq_by_node: HashMap<NodeId, RevKeys<GroupKey>>,
     /// Nodes whose temporal value does not fit an `OrderKey`. A comparison
     /// seek must scan while this is non-empty: serving the index would miss
     /// them.
@@ -274,6 +244,14 @@ pub(crate) struct RangeIndex {
 }
 
 impl RangeIndex {
+    /// An empty index whose reverse maps follow `mode`.
+    pub(super) fn new(mode: ReverseMaps) -> Self {
+        Self {
+            reverse: Reverse::new(mode),
+            ..Self::default()
+        }
+    }
+
     /// Every posting sits in the order map: no equality-only side map, no
     /// unbounded temporals and no unposted NaN values, so each posted value's
     /// order key is its own `=` identity and a walk of the map sees every
@@ -351,7 +329,11 @@ impl DrainState for RangeIndex {
         insert_order(self, value, id);
     }
     fn remove_node(&mut self, id: NodeId) {
-        order_remove_node(self, id);
+        order_remove_node(self, id)
+            .expect("a drain reaches only a tracked index: a fixed read-only open never drains");
+    }
+    fn fresh() -> Self {
+        Self::new(relate_core::current_reverse_maps())
     }
     fn reconcile_live(&mut self, id: NodeId, live: Option<&Value>) {
         // `unposted` is the aggregate reads' trust mark, and those run
@@ -640,15 +622,6 @@ pub(super) fn prefix_successor(prefix: &str) -> Option<String> {
     None
 }
 
-fn remember<T: PartialEq + Clone>(map: &mut HashMap<NodeId, RevKeys<T>>, id: NodeId, key: T) {
-    match map.entry(id) {
-        std::collections::hash_map::Entry::Occupied(mut entry) => entry.get_mut().insert(key),
-        std::collections::hash_map::Entry::Vacant(entry) => {
-            entry.insert(RevKeys::One(key));
-        }
-    }
-}
-
 trait ForwardPostings {
     type Key;
     fn unpost(&mut self, key: &Self::Key, id: NodeId);
@@ -702,26 +675,39 @@ where
 /// [`forget`]'s posting counterpart — the one forward-and-reverse pair
 /// write every [`insert_order`] arm takes: remember the key on the node's
 /// reverse side, then post the id under it forward.
-fn post<K, M>(reverse: &mut HashMap<NodeId, RevKeys<K>>, forward: &mut M, id: NodeId, key: K)
-where
+fn post<K, M>(
+    reverse: Option<&mut HashMap<NodeId, RevKeys<K>>>,
+    forward: &mut M,
+    id: NodeId,
+    key: K,
+) where
     K: PartialEq + Clone,
     M: ForwardPostings<Key = K>,
 {
-    remember(reverse, id, key.clone());
+    if let Some(reverse) = reverse {
+        remember(reverse, id, key.clone());
+    }
     forward.post(key, id);
 }
 
 pub(super) fn insert_order(st: &mut RangeIndex, value: &Value, id: NodeId) {
     let d = Destinations::of(value);
+    let (by_node, eq_by_node) = match st.reverse.tracked_mut() {
+        Some(TrackedKeys {
+            by_node,
+            eq_by_node,
+        }) => (Some(by_node), Some(eq_by_node)),
+        None => (None, None),
+    };
     match d.range {
-        RangeTarget::Ordered(k) => post(&mut st.by_node, &mut st.order, id, k),
+        RangeTarget::Ordered(k) => post(by_node, &mut st.order, id, k),
         RangeTarget::Unbounded => {
             st.unbounded.insert(id);
         }
         RangeTarget::None => {}
     }
     if let Some(gk) = d.eq_side {
-        post(&mut st.eq_by_node, &mut st.eq_only, id, gk);
+        post(eq_by_node, &mut st.eq_only, id, gk);
     }
 }
 
@@ -793,11 +779,18 @@ impl Destinations {
     }
 }
 
-pub(super) fn order_remove_node(st: &mut RangeIndex, id: NodeId) {
+/// Drop every posting of `id`. An index with no reverse maps cannot find
+/// them: that is [`UntrackedDrain`], with nothing touched.
+pub(super) fn order_remove_node(st: &mut RangeIndex, id: NodeId) -> Result<(), UntrackedDrain> {
+    let TrackedKeys {
+        by_node,
+        eq_by_node,
+    } = st.reverse.tracked_mut().ok_or(UntrackedDrain)?;
     st.unbounded.remove(&id);
     st.unposted.clear(id);
-    forget(&mut st.by_node, &mut st.order, id);
-    forget(&mut st.eq_by_node, &mut st.eq_only, id);
+    forget(by_node, &mut st.order, id);
+    forget(eq_by_node, &mut st.eq_only, id);
+    Ok(())
 }
 
 /// Ids equal to `value` under the range index: one order-key probe for
@@ -953,6 +946,7 @@ impl crate::graph::index_reads::CountedIndex for RangeIndex {
 #[cfg(test)]
 mod tests;
 
+mod reverse;
 mod scan;
 
 impl crate::graph::Graph {

@@ -127,6 +127,12 @@ impl PairBacking {
 /// One declared index's postings for a `(label, property)` pair. The
 /// graph wiring below is written once against this trait.
 pub(super) trait DrainState: Default {
+    /// The empty state a full local build starts from. The default is
+    /// [`Default`]; an index whose shape follows the open (the range
+    /// index's reverse maps) reads it here.
+    fn fresh() -> Self {
+        Self::default()
+    }
     fn dirty_mut(&mut self) -> &mut HashSet<NodeId>;
     /// Post one version's value for `id`. A value of another type posts
     /// nothing.
@@ -341,6 +347,18 @@ impl Graph {
         kid: PropKeyId,
     ) {
         st.remove_node(id);
+        self.post_fresh_node(st, id, lid, kid);
+    }
+
+    /// [`Self::post_pair_node`] for a node never posted to `st` (a full
+    /// local build): there is nothing to drop first, so no drain runs.
+    fn post_fresh_node<St: DrainState>(
+        &self,
+        st: &mut St,
+        id: NodeId,
+        lid: LabelId,
+        kid: PropKeyId,
+    ) {
         // The reconcile runs inside the walk (the value reference cannot
         // leave it — the walk's closure is higher-ranked over the value
         // borrow), tracked by a seen flag rather than a held `Option`.
@@ -369,9 +387,9 @@ impl Graph {
         property: &str,
     ) {
         let (lid, kid) = self.intern_pair(label, property);
-        let mut st = St::default();
+        let mut st = St::fresh();
         for id in self.pair_candidate_ids(lid) {
-            self.post_pair_node(&mut st, id, lid, kid);
+            self.post_fresh_node(&mut st, id, lid, kid);
         }
         // Sealed before publish: a concurrent seek either sees the fully
         // built pair or none of it.
@@ -436,6 +454,9 @@ pub struct DeclaredCensus {
     pub range_pairs: usize,
     pub range_order_keys: u64,
     pub range_posted_ids: u64,
+    /// Entries in the range indexes' per-node reverse maps: zero on a fixed
+    /// read-only open, which never builds them.
+    pub range_reverse_entries: u64,
     pub range_bytes: u64,
     pub text_pairs: usize,
     pub text_grams: u64,
@@ -467,12 +488,18 @@ impl Graph {
                 c.range_bytes += postings.heap_bytes();
                 c.range_posted_ids += postings.len() as u64;
             }
-            for keys in st.by_node.values() {
-                c.range_bytes +=
-                    OVERHEAD_MAP_ENTRY + size_of::<order::RevKeys<order::OrderKey>>() as u64;
-                c.range_bytes += keys.key_heap_bytes();
-                if let order::RevKeys::Many(keys) = keys {
-                    c.range_bytes += vec_heap(keys.len(), size_of::<order::OrderKey>() as u64);
+            // An untracked index (a fixed read-only open) holds no reverse
+            // maps, so it adds nothing here.
+            if let Some(tracked) = st.reverse.tracked() {
+                c.range_reverse_entries +=
+                    (tracked.by_node.len() + tracked.eq_by_node.len()) as u64;
+                for keys in tracked.by_node.values() {
+                    c.range_bytes +=
+                        OVERHEAD_MAP_ENTRY + size_of::<order::RevKeys<order::OrderKey>>() as u64;
+                    c.range_bytes += keys.key_heap_bytes();
+                    if let order::RevKeys::Many(keys) = keys {
+                        c.range_bytes += vec_heap(keys.len(), size_of::<order::OrderKey>() as u64);
+                    }
                 }
             }
             // The per-id sets are charged by element count: the transient
@@ -506,7 +533,7 @@ mod tests {
         let mut st = RangeIndex::default();
         order::insert_order(&mut st, &Value::Int(1), 10);
         order::insert_order(&mut st, &Value::Int(2), 11);
-        order::order_remove_node(&mut st, 10);
+        order::order_remove_node(&mut st, 10).unwrap();
         assert!(!st
             .order
             .contains_key(&order::order_key(&Value::Int(1)).unwrap()));
@@ -524,7 +551,7 @@ mod tests {
         let mut st = RangeIndex::default();
         order::insert_order(&mut st, &value, 10);
         order::insert_order(&mut st, &Value::String("Bob".into()), 11);
-        let posted = st.by_node[&10].first().unwrap();
+        let posted = st.reverse.tracked().unwrap().by_node[&10].first().unwrap();
         assert!(matches!(posted, order::OrderKey::String(s) if Arc::ptr_eq(s, &payload)));
         assert!(st
             .order

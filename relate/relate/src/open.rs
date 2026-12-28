@@ -9,8 +9,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use relate_core::{
-    with_load_scope, Error, LoadThreads, OpenTransientTracker, PreviewFeatures, ResolvedPreview,
-    Result,
+    with_load_scope, with_reverse_maps, Error, LoadThreads, OpenTransientTracker, PreviewFeatures,
+    ResolvedPreview, Result, ReverseMaps,
 };
 use relate_executor::{CsvPolicy, Graph, PatternEngine};
 use relate_storage::{
@@ -26,8 +26,8 @@ use super::open_config::{
     resolve_codec_and_config, resolve_durability_mode, resolve_expression_memo_budget,
     resolve_expression_memory_limit, resolve_load_csv_dir, resolve_load_csv_max_bytes,
     resolve_load_threads, resolve_max_traversal_depth, resolve_memory_limit,
-    resolve_pattern_engine, resolve_preflight_preview, resolve_token_limits,
-    resolve_wal_payload_limit, PreflightPreview,
+    resolve_pattern_engine, resolve_preflight_preview, resolve_reverse_maps_switch,
+    resolve_token_limits, resolve_wal_payload_limit, PreflightPreview,
 };
 use super::shared::{OpenResolved, SharedOpenState};
 use super::token_budget;
@@ -81,17 +81,21 @@ pub(crate) fn open_store_screened(
 /// both load through this; a Follow reload passes the session's frozen
 /// markdown exclusion list (`frozen_exclude`, ADR-0804) so the reload
 /// walks under the open's resolution — an edited `relate.yaml` takes
-/// effect at the next open, never mid-session.
+/// effect at the next open, never mid-session. `reverse_maps` is the
+/// RANGE indexes' reverse-map mode the load builds them under.
 pub(crate) fn open_store_scoped(
     target: &StoreTarget,
     mode: OpenMode,
     wal_payload_limit: u64,
     threads: LoadThreads,
+    reverse_maps: ReverseMaps,
     admission: &relate_storage::OpenAdmission,
 ) -> Result<(ScreenedOpen, u64)> {
     let tracker = Arc::new(OpenTransientTracker::new());
     let opened = with_load_scope(threads, Arc::clone(&tracker), || {
-        open_store_screened(target, mode, wal_payload_limit, admission)
+        with_reverse_maps(reverse_maps, || {
+            open_store_screened(target, mode, wal_payload_limit, admission)
+        })
     })?;
     Ok((opened, tracker.peak_bytes()))
 }
@@ -221,6 +225,9 @@ struct OpenKnobs {
     durability_mode: DurabilityMode,
     preview: PreflightPreview,
     pattern_engine: PatternEngine,
+    /// The RANGE indexes' reverse-map mode: `RELATE_RANGE_REVERSE_MAPS`
+    /// resolved with the open mode.
+    reverse_maps: ReverseMaps,
     snapshot_codec: Option<SnapshotCodecKind>,
     /// The resolved codec-specific open-time configuration (ADR-0460) —
     /// the spent form; the option→config conversion happens once, in the
@@ -529,6 +536,7 @@ impl Database {
             durability_mode: resolve_durability_mode(opts)?,
             preview,
             pattern_engine: resolve_pattern_engine()?,
+            reverse_maps: resolve_reverse_maps_switch()?.resolve(opts.mode),
             snapshot_codec,
             codec_config,
             checkpoint_interval: resolve_checkpoint_interval(opts)?,
@@ -578,6 +586,7 @@ impl Database {
             durability_mode,
             preview,
             pattern_engine,
+            reverse_maps,
             snapshot_codec: _,
             codec_config: _,
             checkpoint_interval,
@@ -601,6 +610,7 @@ impl Database {
             opts.mode,
             wal_payload_limit,
             load_threads,
+            reverse_maps,
             admission,
         )?;
         check_loaded_graph(&graph)?;

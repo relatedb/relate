@@ -338,6 +338,8 @@ pub(crate) fn reload(shared: &Shared) -> Result<()> {
         crate::OpenMode::ReadOnly,
         shared.resolved.wal_payload_limit,
         shared.resolved.load_threads,
+        // A follower keeps applying the log, so it drains: tracked.
+        relate_core::ReverseMaps::Tracked,
         &admission,
     )?;
     crate::check_loaded_graph(&graph)?;

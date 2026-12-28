@@ -49,6 +49,7 @@ mod point_construct;
 mod presence_bits;
 mod preview;
 mod query_threads;
+mod reverse_maps;
 mod static_input_table;
 mod static_input_types;
 mod static_operand_table;
@@ -97,8 +98,9 @@ pub use literal::{
     DecidedShape, LiteralValueKind, TOSTRING_TYPE_ERROR_DETAIL,
 };
 pub use load_pool::{
-    current_load_threads, record_transient_lease, resolve_load_threads, run_load_tasks,
-    with_load_scope, LoadThreads, OpenTransientTracker, TransientLease,
+    current_load_threads, current_reverse_maps, record_transient_lease, resolve_load_threads,
+    run_load_tasks, with_load_scope, with_reverse_maps, LoadThreads, OpenTransientTracker,
+    TransientLease,
 };
 pub use memory_limit::{
     parse_expression_memory_limit, parse_memory_limit, parse_positive_memory_limit,
@@ -130,6 +132,7 @@ pub use query_threads::{resolve_query_threads, with_query_threads, QUERY_THREADS
 /// The source span an [`Error::Located`] carries (ADR-0800), and its
 /// resolved position (ADR-0824).
 pub use relate_model::{HasSpan, Position, SourceSpan, Span};
+pub use reverse_maps::ReverseMaps;
 pub use static_input_types::{
     is_list_argument_function, static_in_list_rejection, static_input_rejection,
     static_input_signature, static_input_signatures, static_list_argument_rejection,
