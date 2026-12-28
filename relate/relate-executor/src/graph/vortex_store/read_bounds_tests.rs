@@ -23,10 +23,12 @@ fn keys_table() -> (VortexStore, Vec<i64>) {
     (store, ids)
 }
 
-/// A batch `slice` (the aggregate / row-fill shape) takes one parts snapshot
-/// per call and one decoded-cache lock per touched group: reading a thousand
-/// ids costs the same locks as reading ten, and a warm repeat costs no chunk
-/// read at all.
+/// A contiguous batch `slice` (the aggregate / row-fill / projection shape)
+/// takes one parts snapshot per call and reads each touched group's decoded
+/// typed column once — one typed buffer and one chunk read per group, no
+/// per-cell materialization. A scattered selection keeps the per-cell read,
+/// so ten ids over ten groups cost the ten groups' locks and cells. A warm
+/// repeat of either decodes nothing.
 #[test]
 fn a_batch_takes_one_snapshot_and_one_lock_per_touched_group() {
     let (store, ids) = keys_table();
@@ -37,6 +39,8 @@ fn a_batch_takes_one_snapshot_and_one_lock_per_touched_group() {
     // itself takes that lock — so a 1000-id read takes no further one.
     let staged = source.test_counts();
     let before = source.test_counts();
+    let decodes = store.counters().chunk_decodes;
+    let cells = store.counters().decoded_cells;
     store.slice(1, &ids, kid).unwrap().expect("the key column");
     let cold = source.test_counts();
     assert_eq!(
@@ -44,17 +48,32 @@ fn a_batch_takes_one_snapshot_and_one_lock_per_touched_group() {
         "a 1000-id read takes no parts snapshot per id"
     );
     assert_eq!(
-        cold.cache_locks - before.cache_locks,
-        20,
-        "a cold chunk read takes its group's hit probe and cache insert — two \
-         locks per touched group, never per id"
+        cold.typed_buffers - before.typed_buffers,
+        10,
+        "a contiguous run reads one typed buffer per touched group"
     );
-    assert_eq!(cold.typed_buffers - before.typed_buffers, 0);
+    assert_eq!(
+        store.counters().chunk_decodes - decodes,
+        10,
+        "one chunk read per touched group, never per id"
+    );
+    assert_eq!(
+        store.counters().decoded_cells - cells,
+        0,
+        "the contiguous run takes its cells from the typed buffer, not per cell"
+    );
+    assert!(
+        cold.cache_locks - before.cache_locks <= 60,
+        "the cold typed read takes at most six cache locks per touched group, \
+         never per id, got {}",
+        cold.cache_locks - before.cache_locks
+    );
 
-    // The same ten groups named by ten ids take the same lock count, so the
-    // traffic is bounded by the groups, not the ids.
+    // The same ten groups named by one id each are scattered: each group's
+    // chunk answers the one cell, and the traffic is bounded by the groups.
     let ten = [0i64, 100, 200, 300, 400, 500, 600, 700, 800, 900];
     let before = source.test_counts();
+    let cells = store.counters().decoded_cells;
     store.slice(1, &ten, kid).unwrap().expect("the key column");
     let narrow = source.test_counts();
     assert_eq!(
@@ -67,8 +86,14 @@ fn a_batch_takes_one_snapshot_and_one_lock_per_touched_group() {
         10,
         "ten ids over ten groups cost the ten groups' locks"
     );
+    assert_eq!(
+        store.counters().decoded_cells - cells,
+        10,
+        "a scattered selection materializes one cell per id"
+    );
 
-    // A warm repeat decodes nothing: every touched group's chunk is resident.
+    // A warm repeat decodes nothing: every touched group's chunk and typed
+    // buffer are resident.
     let before = source.test_counts();
     let decodes = store.counters().chunk_decodes;
     let again = store.slice(1, &ids, kid).unwrap().expect("the key column");
@@ -78,6 +103,11 @@ fn a_batch_takes_one_snapshot_and_one_lock_per_touched_group() {
         store.counters().chunk_decodes - decodes,
         0,
         "a warm repeated batch read decodes no chunk"
+    );
+    assert_eq!(
+        warm.typed_buffers - before.typed_buffers,
+        0,
+        "a warm repeated batch read builds no typed buffer"
     );
     assert_eq!(
         (

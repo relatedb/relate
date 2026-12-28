@@ -16,10 +16,14 @@
 mod aggregate_pushdown;
 #[path = "vortex_store_parity/batch_projection.rs"]
 mod batch_projection;
+#[path = "vortex_store_parity/key_count_aggregates.rs"]
+mod key_count_aggregates;
 #[path = "vortex_store_parity/plan_shape.rs"]
 mod plan_shape;
 #[path = "vortex_store_parity/profile_counters.rs"]
 mod profile_counters;
+#[path = "vortex_store_parity/scan_shapes.rs"]
+mod scan_shapes;
 #[path = "vortex_store_parity/whole_column_aggregates.rs"]
 mod whole_column_aggregates;
 use relate::{Connection, Database, OpenOptions};

@@ -21,7 +21,10 @@ use super::{exclusive, store_on};
 /// A fresh store opened with `options`, seeded by `statements` (run in order)
 /// and checkpointed: the reopen restores the checkpoint's parquet-wide part
 /// under the store tier. The temp dir owns the files — drop it last.
-fn seeded_statements(statements: &[&str], options: OpenOptions) -> (tempfile::TempDir, Database) {
+pub(super) fn seeded_statements(
+    statements: &[&str],
+    options: OpenOptions,
+) -> (tempfile::TempDir, Database) {
     let dir = tempfile::tempdir().unwrap();
     let uri = dir.path().to_str().unwrap().to_string();
     {

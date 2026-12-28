@@ -63,6 +63,25 @@ pub(super) fn present(value: Value) -> Option<Value> {
     }
 }
 
+/// Whether an ascending run of group-relative rows advances one row at a
+/// time and holds at least two: a scan chunk inside one row group, a whole
+/// group, an `id(n)` range. Such a run reads the group's typed column once
+/// — the one rule the pushed fold and the batch reads share — where a single
+/// row (the point read's lean shape) and a scattered selection read only
+/// their requested cells, bounded by the ids they name.
+pub(super) fn contiguous(rows: impl Iterator<Item = usize>) -> bool {
+    let mut count = 0usize;
+    let mut last: Option<usize> = None;
+    for row in rows {
+        if last.is_some_and(|prev| row != prev + 1) {
+            return false;
+        }
+        last = Some(row);
+        count += 1;
+    }
+    count >= 2
+}
+
 /// The row-group column source: the current parts snapshot (each with its own
 /// decoded caches), the promoted keys it carries, and the decoded caches'
 /// byte budget.
@@ -632,12 +651,15 @@ impl ColumnSource {
     }
 
     /// One group's requested cells of `column`, in `rows` order
-    /// (group-relative, ascending): the group's chunk array through the block
-    /// reader (the shared leaf cache), then only the named rows' scalars — a
-    /// batch materializes its own cells, never the group's row count. A chunk
-    /// the block reader does not answer (a dictionary's separate leaves)
-    /// falls back to the decoded group column, so the answer never depends on
-    /// the encoding. `Ok(None)` when the part does not carry the column.
+    /// (group-relative, ascending). A contiguous run — a scan chunk inside
+    /// one group, a whole group, an `id(n)` range — reads the group's
+    /// decoded typed column once ([`Self::column_in`], the typed buffer per
+    /// touched group); a scattered selection reads the group's chunk array
+    /// through the block reader (the shared leaf cache) and only the named
+    /// rows' scalars, so it stays bounded by the ids it names. A chunk the
+    /// block reader does not answer (a dictionary's separate leaves) falls
+    /// back to the decoded group column, so the answer never depends on the
+    /// encoding. `Ok(None)` when the part does not carry the column.
     pub(super) fn group_cells(
         &self,
         parts: &Parts,
@@ -646,6 +668,20 @@ impl ColumnSource {
         column: GroupColumn<'_>,
         rows: &[usize],
     ) -> Result<Option<Vec<Option<Value>>>> {
+        // A contiguous run reads the group's decoded typed column once (the
+        // typed buffer per touched group) and takes its cells from that
+        // buffer, instead of materializing each cell from the chunk; a
+        // scattered selection keeps the per-cell read, bounded by the rows
+        // it names.
+        if contiguous(rows.iter().copied()) {
+            if let Some(column) = self.column_in(parts, part, group, column)? {
+                return Ok(Some(
+                    rows.iter()
+                        .map(|&row| present(column.value_at(row)))
+                        .collect(),
+                ));
+            }
+        }
         match column {
             GroupColumn::Key(kid, key) => self.key_cells(parts, part, kid, key, group, rows),
             // The label list is a part-wide row-built column, not a promoted

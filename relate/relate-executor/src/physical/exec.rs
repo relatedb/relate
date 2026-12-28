@@ -15,7 +15,7 @@ use crate::eval::bytecode::{NodeBytecode, PreparedBytecode, SelectionMask};
 use crate::eval::MembershipIndexGuard;
 use crate::exec::chunk::Column;
 use crate::exec::{open_group, AggAccum, QueryResult, SeatPlan, SingleScalarIndex, TableStorage};
-use crate::graph::{FoldRequest, GroupKeySource, PropStore, PushedAgg, QueryStats};
+use crate::graph::{FoldRequest, GroupKeySource, PropStore, PushedAgg, PushedOperand, QueryStats};
 use crate::overlay::ExecGraph;
 
 #[cfg(test)]
@@ -33,10 +33,11 @@ pub(crate) fn take_physical_read_count() -> usize {
     PHYSICAL_READS.with(|count| count.replace(0))
 }
 
-/// The physical path's batched property projection (ADR-1065): the plain
-/// `n.key` items of a [`PhysicalOp::Project`] over an unfiltered scan chunk
-/// gathered as one typed column per key, so the projection reads the chunk's
-/// column instead of a store point read per row. Built once per statement
+/// The physical path's batched projection (ADR-1065): the plain `n.key`
+/// items of a [`PhysicalOp::Project`] over an unfiltered scan chunk gathered
+/// as one typed column per key — and the whole node of a `n` item read as
+/// one whole-node batch per chunk — so the projection reads the chunk's
+/// typed columns instead of a store read per row. Built once per statement
 /// from the one [`ExecGraph::resolved_store`] check; `None` leaves every item
 /// to the per-row evaluator, exactly as before the batch read.
 struct BatchColumns<'a> {
@@ -50,6 +51,10 @@ struct BatchColumns<'a> {
     /// The slot the gathered ids were read from — the scan's node slot. A
     /// chunk from any other slot is left to the per-row evaluator.
     slot: u16,
+    /// Whether the projection returns the whole node (`n`): the chunk's
+    /// nodes are then read in one whole-node batch, so each row's node value
+    /// is a prefetch-map hit instead of a whole-node read per row.
+    nodes: bool,
     /// The current chunk's typed columns, refilled by [`Self::gather`]; empty
     /// when the store declined the chunk.
     columns: Vec<Column>,
@@ -86,35 +91,48 @@ impl<'a> BatchColumns<'a> {
         let mut kids: Vec<relate_names::PropKeyId> = Vec::new();
         let mut items_out: Vec<Option<usize>> = Vec::with_capacity(items.len());
         let mut slot: Option<u16> = None;
+        let mut nodes = false;
         for item in items {
-            let PhysicalExpr::NodeProp {
-                slot: item_slot,
-                key,
-            } = item
-            else {
-                items_out.push(None);
-                continue;
+            let (item_slot, kid) = match item {
+                PhysicalExpr::NodeProp {
+                    slot: item_slot,
+                    key,
+                } => {
+                    let kid = key
+                        .0
+                        .with_str(|text| view.prop_key_id_resolved(text, key.1));
+                    let Some(kid) = kid.filter(|&kid| store.carries(kid)) else {
+                        items_out.push(None);
+                        continue;
+                    };
+                    (*item_slot, Some(kid))
+                }
+                // `RETURN n`: the whole node, read as one batch for the chunk.
+                PhysicalExpr::NodeSlot(item_slot) => (*item_slot, None),
+                _ => {
+                    items_out.push(None);
+                    continue;
+                }
             };
-            if slot.is_some_and(|known| known != *item_slot) {
+            if slot.is_some_and(|known| known != item_slot) {
                 items_out.push(None);
                 continue;
             }
-            let kid = key
-                .0
-                .with_str(|text| view.prop_key_id_resolved(text, key.1));
-            let Some(kid) = kid.filter(|&kid| store.carries(kid)) else {
-                items_out.push(None);
-                continue;
-            };
-            slot = Some(*item_slot);
-            let index = kids
-                .iter()
-                .position(|&known| known == kid)
-                .unwrap_or_else(|| {
-                    kids.push(kid);
-                    kids.len() - 1
-                });
-            items_out.push(Some(index));
+            slot = Some(item_slot);
+            nodes |= kid.is_none();
+            match kid {
+                Some(kid) => {
+                    let index = kids
+                        .iter()
+                        .position(|&known| known == kid)
+                        .unwrap_or_else(|| {
+                            kids.push(kid);
+                            kids.len() - 1
+                        });
+                    items_out.push(Some(index));
+                }
+                None => items_out.push(None),
+            }
         }
         let slot = slot?;
         Some(Self {
@@ -123,22 +141,31 @@ impl<'a> BatchColumns<'a> {
             kids,
             items: items_out,
             slot,
+            nodes,
             columns: Vec::new(),
             values: vec![None; items.len()],
         })
     }
 
     /// Gather the chunk's typed columns through the store — one call for every
-    /// key. A chunk from another slot, a one-row chunk (the point read's lean
-    /// shape, which a one-row gather would decode a whole group for) or a
-    /// store decline leaves the chunk to the per-row evaluator.
-    fn gather(&mut self, slot: u16, ids: &[NodeId]) -> Result<()> {
+    /// key — and, for a whole-node item, pre-read the chunk's nodes in one
+    /// whole-node batch so each row's `n` is a prefetch-map hit rather than a
+    /// whole-node read per row. A chunk from another slot, a one-row chunk
+    /// (the point read's lean shape, which a one-row gather would decode a
+    /// whole group for) or a store decline leaves the chunk to the per-row
+    /// evaluator.
+    fn gather(&mut self, view: &ExecGraph<'_>, slot: u16, ids: &[NodeId]) -> Result<()> {
         self.columns.clear();
         if slot != self.slot || ids.len() < 2 {
             return Ok(());
         }
-        if let Some(columns) = self.store.columns(self.ts, ids, &self.kids)? {
-            self.columns = columns;
+        if !self.kids.is_empty() {
+            if let Some(columns) = self.store.columns(self.ts, ids, &self.kids)? {
+                self.columns = columns;
+            }
+        }
+        if self.nodes {
+            view.prefetch_nodes(ids)?;
         }
         Ok(())
     }
@@ -507,7 +534,7 @@ fn scan_slots(
     let mut emit_chunk = |out_slot: u16, chunk: &[NodeId]| -> Result<ControlFlow<()>> {
         crate::ctx::count_node_reads(chunk.len() as u64);
         if let Some(batch) = batch.as_deref_mut() {
-            batch.gather(out_slot, chunk)?;
+            batch.gather(view, out_slot, chunk)?;
         }
         let survivors = match filter.as_deref_mut() {
             Some(prepared) => {
@@ -651,7 +678,7 @@ fn grouped_count_rows(
     };
     let aggs = [PushedAgg {
         kind: AggregateKind::Count,
-        kid: None,
+        operand: PushedOperand::RowCount,
     }];
     let mut key_buf = vec![None; BATCH_ROWS];
     // The group opener's reusable key scratch: the row loop refills it, so an
@@ -708,6 +735,7 @@ fn grouped_count_rows(
                         pred: None,
                         key: GroupKeySource::Ids(&dense),
                         aggs: &aggs,
+                        residual_keys: None,
                     },
                     &mut sink,
                 )?,
@@ -762,7 +790,7 @@ fn fold_chunk(
     let mask = SelectionMask::all_set(ids.len());
     let aggs = [PushedAgg {
         kind: AggregateKind::Count,
-        kid: None,
+        operand: PushedOperand::RowCount,
     }];
     let answered = store.fold(
         FoldRequest {
@@ -772,6 +800,7 @@ fn fold_chunk(
             pred,
             key: GroupKeySource::None,
             aggs: &aggs,
+            residual_keys: None,
         },
         &mut sink,
     )?;

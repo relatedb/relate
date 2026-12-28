@@ -14,7 +14,7 @@ use relate_names::{NamedToken, SmallName, Token};
 use super::tests::{batch, carried_kid, staged_store, table};
 use crate::eval::bytecode::{NodeBytecode, SelectionMask};
 use crate::exec::{execute_read_at, ExecRequest, ReadAdmission};
-use crate::graph::{FoldRequest, PropStore};
+use crate::graph::{FoldRequest, PropStore, PushedOperand};
 use crate::physical::try_compile_physical;
 
 /// A plan-unresolved property key token.
@@ -552,7 +552,7 @@ fn the_count_fold_answers_a_predicate_without_materializing_a_row() {
     let mut sink = crate::exec::TableStorage::Ungrouped(vec![crate::exec::AggAccum::CountStar(0)]);
     let aggs = [crate::graph::PushedAgg {
         kind: relate_ir::AggregateKind::Count,
-        kid: None,
+        operand: PushedOperand::RowCount,
     }];
     let mask = [u64::MAX];
     assert!(store
@@ -564,6 +564,7 @@ fn the_count_fold_answers_a_predicate_without_materializing_a_row() {
                 pred: Some((&code, &consts)),
                 key: crate::graph::GroupKeySource::None,
                 aggs: &aggs,
+                residual_keys: None,
             },
             &mut sink,
         )
@@ -634,6 +635,7 @@ fn the_count_fold_answers_a_predicate_without_materializing_a_row() {
                 pred: Some((&float_code, &[Value::Float(12.0)])),
                 key: crate::graph::GroupKeySource::None,
                 aggs: &aggs,
+                residual_keys: None,
             },
             &mut float_sink,
         )

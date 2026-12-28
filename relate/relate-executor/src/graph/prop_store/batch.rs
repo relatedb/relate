@@ -73,6 +73,38 @@ impl Graph {
         Ok(nodes)
     }
 
+    /// Each row's residual property-key count — the compact record's keys
+    /// the attached store does not carry — aligned to `ids`, read under one
+    /// read guard. The key-count fold (`size(keys(var))`) adds the store's
+    /// carried non-null cells to these: the two halves are exactly the key
+    /// set the whole-node read ([`Self::nodes_batch`]) merges, since the
+    /// loader strips the carried keys and an unstripped record's carried
+    /// key is the store's own copy, never a second key. `None` when a row
+    /// has no live record — a decline for the caller, never a fabricated
+    /// zero.
+    #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+    pub(crate) fn residual_key_counts(
+        &self,
+        ts: u64,
+        ids: &[NodeId],
+        store: &dyn PropStore,
+    ) -> Option<Vec<u32>> {
+        let carried: HashSet<u32> = store.keys().iter().map(|kid| kid.raw()).collect();
+        let guard = self.nodes.read_guard();
+        ids.iter()
+            .map(|&id| {
+                let live = live_at(&guard, id, ts)?;
+                u32::try_from(
+                    live.props
+                        .iter()
+                        .filter(|(kid, _)| !carried.contains(&kid.raw()))
+                        .count(),
+                )
+                .ok()
+            })
+            .collect()
+    }
+
     /// The compact records, materialized under one read guard rather than one
     /// guard per id — the no-store and `read_rows` fallback arms of
     /// [`Self::nodes_batch`].

@@ -21,7 +21,7 @@ use vortex::layout::layouts::chunked::Chunked;
 use vortex::layout::layouts::flat::{Flat, FlatLayout};
 use vortex::layout::layouts::zoned::Zoned;
 use vortex::layout::segments::SegmentSource;
-use vortex::layout::{Layout, LayoutRef, VTable};
+use vortex::layout::LayoutRef;
 
 use super::super::vortex_error;
 use super::{GroupMeta, PromotedKind, RowGroupTable};
@@ -82,10 +82,14 @@ impl RowGroupTable {
 }
 
 /// The chunk's one serialized-array flat leaf, when the chunk IS one array —
-/// exactly one flat leaf spanning every chunk row. `None` for a multi-leaf
-/// chunk (a dictionary's separate codes and values), which the span read
-/// answers instead.
+/// exactly one flat leaf spanning every chunk row, carrying the chunk's own
+/// logical dtype. `None` for a multi-leaf chunk (a dictionary's separate
+/// codes and values), which the span read answers instead: a dictionary's
+/// code leaf spans the chunk rows but holds an index, not the column's value
+/// (its dtype is the code's physical width, never the chunk's value dtype),
+/// so accepting it would decode a null's sentinel code as a value.
 fn single_flat(chunk: &LayoutRef, chunk_rows: u64) -> Option<FlatLayout> {
+    let dtype = chunk.dtype();
     let mut found: Option<FlatLayout> = None;
     let mut stack = vec![std::sync::Arc::<dyn vortex::layout::DynLayout>::clone(
         chunk,
@@ -102,7 +106,7 @@ fn single_flat(chunk: &LayoutRef, chunk_rows: u64) -> Option<FlatLayout> {
             stack.extend(children);
         }
     }
-    found.filter(|flat| flat.row_count() == chunk_rows)
+    found.filter(|flat| flat.row_count() == chunk_rows && flat.dtype() == dtype)
 }
 
 /// Whether a chunk leaf's logical dtype is the promoted column's kind. The
@@ -152,9 +156,13 @@ pub(super) fn chunk_leaves(
                 .ok_or_else(|| vortex_error(format!("column {name:?} has no data slot")))?,
             None => column,
         };
-        // A row-block-written column is chunked; a part small enough to be a
-        // single chunk carries the leaf directly.
-        let chunks = match find_layout::<Chunked>(&data, vfile.row_count()) {
+        // The chunk layout is the data path's top level: a row-block-written
+        // column is one `Chunked`, and a part small enough to be a single
+        // array reads as one chunk spanning every row. The tree is never
+        // searched for a nested chunk: a dictionary's code child is a chunked
+        // array over the very same rows whose cells are dictionary indexes,
+        // not the column's values (a null's code would read as a value).
+        let chunks = match data.as_opt::<Chunked>() {
             Some(chunked) => chunked.to_layout().children().map_err(vortex_error)?,
             None => vec![data],
         };
@@ -192,24 +200,4 @@ pub(super) fn chunk_leaves(
         leaves.push(per_group);
     }
     Ok(leaves)
-}
-
-/// The first layout of vtable `V` with `rows` rows in `layout`'s depth-first
-/// traversal — the data path of a column, never a nested zone or statistics
-/// layout of a different row count.
-fn find_layout<V: VTable>(layout: &LayoutRef, rows: u64) -> Option<Layout<V>> {
-    let mut stack = vec![std::sync::Arc::<dyn vortex::layout::DynLayout>::clone(
-        layout,
-    )];
-    while let Some(node) = stack.pop() {
-        if let Some(found) = node.as_opt::<V>() {
-            if found.row_count() == rows {
-                return Some(found.clone());
-            }
-        }
-        if let Ok(children) = node.children() {
-            stack.extend(children);
-        }
-    }
-    None
 }

@@ -1,8 +1,9 @@
 //! The 0-hop aggregate lane's operands and their classification: one
 //! grouping key's / aggregate argument's operand shape (a star, the node,
-//! `id(n)`, a property, a guarded `substring`, or a general expression) and
-//! the aggregate kinds the lane admits. Split from the lane's execution so
-//! the batch fold and the pushed store fold share one vocabulary.
+//! `id(n)`, a property, a guarded `substring`, the per-row key count
+//! `size(keys(var))`, or a general expression) and the aggregate kinds the
+//! lane admits. Split from the lane's execution so the batch fold and the
+//! pushed store fold share one vocabulary.
 
 use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr};
 use relate_names::{NamedToken, PropKeyId, SmallName};
@@ -29,6 +30,14 @@ pub(super) enum ZeroHopOperand<'a> {
         len: Option<usize>,
         expr: &'a Expr,
     },
+    /// `size(keys(var))` / `size(keys(properties(var)))` over the scanned
+    /// node: the per-row property-key count the attached store's fold
+    /// answers from its carried columns' validity plus the residual
+    /// record, with no per-row property map. `expr` is the same call for
+    /// the general evaluator, the fold's fallback.
+    KeysCount {
+        expr: &'a Expr,
+    },
     Expr(&'a Expr),
 }
 
@@ -41,7 +50,10 @@ impl ZeroHopOperand<'_> {
     }
 
     pub(super) fn needs_row(&self) -> bool {
-        matches!(self, Self::Expr(_) | Self::Substring { .. })
+        matches!(
+            self,
+            Self::Expr(_) | Self::Substring { .. } | Self::KeysCount { .. }
+        )
     }
 }
 
@@ -101,8 +113,31 @@ pub(super) fn classify_operand<'a>(expr: &'a Expr, var: Option<&SmallName>) -> Z
                 expr,
             };
         }
+        if key_count_expr(expr, v) {
+            return ZeroHopOperand::KeysCount { expr };
+        }
     }
     ZeroHopOperand::Expr(expr)
+}
+
+/// `size(keys(<var>))` / `size(keys(properties(<var>)))` over the scanned
+/// node variable: the per-row property-key count (the store fold's
+/// `KeyCount` operand). `false` for every other expression — the general
+/// evaluator's.
+fn key_count_expr(expr: &Expr, var: &SmallName) -> bool {
+    let Some(size_args) = named_call(expr, "size", 1) else {
+        return false;
+    };
+    let Some(keys_args) = named_call(&size_args[0], "keys", 1) else {
+        return false;
+    };
+    match &keys_args[0] {
+        Expr::Variable(owner) => owner == var,
+        other => named_call(other, "properties", 1).is_some_and(|args| match &args[0] {
+            Expr::Variable(owner) => owner == var,
+            _ => false,
+        }),
+    }
 }
 
 /// `substring(var.prop, start[, length])` over `var` with integer literal

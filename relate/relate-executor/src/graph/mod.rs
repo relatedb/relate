@@ -100,7 +100,7 @@ mod pin;
 mod prop_read;
 mod prop_store;
 mod property_counts;
-pub(crate) use prop_store::{FoldRequest, GroupKeySource, PushedAgg, PushedFold};
+pub(crate) use prop_store::{FoldRequest, GroupKeySource, PushedAgg, PushedFold, PushedOperand};
 pub(crate) use prop_store::{PropFold, PropStore, ViewScratch};
 #[cfg(test)]
 pub(crate) use prop_store::{PublishedRow, RowRead};
