@@ -307,6 +307,13 @@ impl Tally {
         }
     }
 
+    /// A run is clean when no statement differs and no statement panicked the
+    /// engine: a panic is an engine defect in either mode, so it fails the
+    /// run the same as a difference does (the example's exit status reads this).
+    pub fn is_clean(&self) -> bool {
+        self.diffs.is_empty() && self.panicked == 0
+    }
+
     /// One report line per counter.
     pub fn report(&self) -> String {
         let mut out = format!(
@@ -383,6 +390,31 @@ mod tests {
         assert_eq!(tally.diffs.len(), 1);
         assert!(tally.report().contains("DIFFERENT 1"));
         assert!(tally.report().contains("DIFF f :: s :: RETURN 1"));
+    }
+
+    /// An engine panic is counted, and the run is not clean: the example
+    /// exits non-zero on it, not only on a difference.
+    #[test]
+    fn an_engine_panic_makes_the_run_unclean() {
+        let mut tally = Tally::default();
+        tally.add(vec![Outcome::Same, Outcome::SameError, Outcome::Unstable]);
+        assert!(tally.is_clean());
+        tally.add(vec![Outcome::Panicked]);
+        assert_eq!(tally.panicked, 1);
+        assert!(!tally.is_clean());
+        assert!(tally.report().contains("engine panics 1"));
+    }
+
+    #[test]
+    fn a_difference_makes_the_run_unclean() {
+        let mut tally = Tally::default();
+        tally.add(vec![Outcome::Diff(Box::new(Diff {
+            scenario: "f :: s".into(),
+            statement: "RETURN 1".into(),
+            off: "Ok(1)".into(),
+            on: "Ok(2)".into(),
+        }))]);
+        assert!(!tally.is_clean());
     }
 
     #[test]

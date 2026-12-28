@@ -75,8 +75,11 @@ jobs:
             --seed $seeds --count "$COUNT" --out pinned.jsonl
           python3 "$SCRIPTS/metamorphic_oracle.py" triage pinned.jsonl --known "$DATA/known-divergences.txt"
 
-      - name: Rotating seed
-        id: rotating
+      # Two steps, so a crash of the run itself (no report to triage) is told
+      # apart from divergences the triage found: the first is a red job, the
+      # second an exploration finding.
+      - name: Rotating seed run
+        id: rotating_run
         continue-on-error: true
         env:
           SEED_INPUT: ${{ github.event.inputs.seed }}
@@ -86,26 +89,39 @@ jobs:
           echo "seed=$seed" >> "$GITHUB_OUTPUT"
           python3 "$SCRIPTS/metamorphic_oracle.py" run --relate target/release/relate \
             --seed "$seed" --count "$COUNT" --out rotating.jsonl
+
+      - name: Rotating seed triage
+        id: rotating
+        if: steps.rotating_run.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
           python3 "$SCRIPTS/metamorphic_oracle.py" triage rotating.jsonl \
             --known "$DATA/known-divergences.txt" | tee rotating-triage.txt
 
       # Rotating-seed divergences are exploration findings, not a red lane:
-      # one open issue collects them, one comment per night.
+      # one open issue collects them, one comment per night. A crash of the
+      # run or the triage (nothing to report) files the same issue, says so,
+      # and fails the job (the last step).
       - name: Tracking issue
-        if: steps.rotating.outcome == 'failure' && hashFiles('rotating-triage.txt') != ''
+        if: steps.rotating_run.outcome == 'failure' || steps.rotating.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
-          SEED: ${{ steps.rotating.outputs.seed }}
+          SEED: ${{ steps.rotating_run.outputs.seed }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           title="Metamorphic nightly: divergences on rotating seeds"
           {
-            echo "Rotating seed $SEED, run $RUN_URL (report in the run's artifacts)."
-            echo
-            echo '```'
-            head -c 6000 rotating-triage.txt
-            echo '```'
+            if [ -s rotating-triage.txt ]; then
+              echo "Rotating seed $SEED, run $RUN_URL (report in the run's artifacts)."
+              echo
+              echo '```'
+              head -c 6000 rotating-triage.txt
+              echo '```'
+            else
+              echo "Rotating seed $SEED, run $RUN_URL: the run or its triage crashed before any divergence report (see the Rotating seed steps); the job is red."
+            fi
           } > issue-body.md
           open=$(gh issue list --state open --limit 50 --json number,title \
             --jq "[.[] | select(.title == \"$title\") | .number][0] // empty" || true)
@@ -125,9 +141,23 @@ jobs:
             rotating.jsonl
           if-no-files-found: ignore
 
-      # Only the pinned lane decides the job's colour.
+      # The pinned lane decides the job's colour for divergences; a crash of
+      # the rotating lane (nothing to triage) is red too, never silent.
       - name: Fail on pinned-seed divergences
         if: steps.pinned.outcome == 'failure'
         run: |
           echo "::error::pinned-seed divergence not in known-divergences.txt (see the Pinned seeds step)"
           exit 1
+
+      - name: Fail on a crashed rotating-seed lane
+        if: steps.rotating_run.outcome == 'failure' || steps.rotating.outcome == 'failure'
+        env:
+          RUN_OUTCOME: ${{ steps.rotating_run.outcome }}
+        run: |
+          # hashFiles() hashes an empty file too, so "is there a report" is
+          # asked here: a failed triage with a non-empty report is the
+          # divergences the tracking issue carries; anything else is a crash.
+          if [ "$RUN_OUTCOME" = failure ] || [ ! -s rotating-triage.txt ]; then
+            echo "::error::the rotating-seed run or its triage crashed before any divergence report (see the Rotating seed steps)"
+            exit 1
+          fi

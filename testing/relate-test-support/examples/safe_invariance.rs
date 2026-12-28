@@ -1,6 +1,7 @@
 //! `make safe-invariance`: run scenario files (JSON lines, see
 //! `relate_test_support::safe_invariance`) with safe mode off and on and
-//! fail if any statement safe mode admits answers differently.
+//! fail if any statement safe mode admits answers differently or panics the
+//! engine.
 //!
 //! Usage: `safe_invariance [--threads N] FILE.jsonl...`
 
@@ -22,7 +23,7 @@ fn main() {
     assert!(!scenarios.is_empty(), "no scenarios: pass JSON-lines files");
     let tally = run_all(&scenarios, threads);
     print!("{}", tally.report());
-    if !tally.diffs.is_empty() {
+    if !tally.is_clean() {
         std::process::exit(1);
     }
 }
