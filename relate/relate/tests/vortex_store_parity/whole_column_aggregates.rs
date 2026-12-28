@@ -13,48 +13,10 @@
 
 use std::collections::BTreeMap;
 
-use relate::{Connection, Database, OpenOptions};
+use relate::{Database, OpenOptions};
 
 use super::plan_shape::plan_operators;
-use super::{exclusive, store_on};
-
-/// A fresh store opened with `options`, seeded by `statements` (run in order)
-/// and checkpointed: the reopen restores the checkpoint's parquet-wide part
-/// under the store tier. The temp dir owns the files — drop it last.
-fn seeded_statements(statements: &[&str], options: OpenOptions) -> (tempfile::TempDir, Database) {
-    let dir = tempfile::tempdir().unwrap();
-    let uri = dir.path().to_str().unwrap().to_string();
-    {
-        let db = Database::open_with(&uri, options.clone()).unwrap();
-        let mut conn = db.connect().unwrap();
-        for statement in statements {
-            conn.query(statement).unwrap();
-        }
-        db.checkpoint().unwrap();
-    }
-    let db = Database::open_with(&uri, options).unwrap();
-    (dir, db)
-}
-
-/// One statement's rendered rows under `params`.
-fn rows_with(
-    conn: &mut Connection,
-    statement: &str,
-    params: &BTreeMap<String, relate::Value>,
-) -> Vec<Vec<String>> {
-    conn.query_with_params(statement, params.clone())
-        .unwrap_or_else(|error| panic!("query failed: {statement}: {error}"))
-        .rows
-        .into_iter()
-        .map(|row| row.iter().map(ToString::to_string).collect())
-        .collect()
-}
-
-/// The store's read counters.
-fn counters(db: &Database) -> relate_executor::VortexStoreCounters {
-    db.vortex_store_counters()
-        .expect("the store-on open carries a store")
-}
+use super::{counters, exclusive, rows_with, seeded_statements, store_on};
 
 /// 64 `:W` rows in 8-row row groups: `v` absent on a seventh of them, a
 /// string `s`, and `g` cycling so an expression key has four groups.

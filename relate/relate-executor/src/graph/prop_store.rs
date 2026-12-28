@@ -90,22 +90,40 @@ pub(crate) enum GroupKeySource<'a> {
     Values(&'a [Value]),
 }
 
-/// One aggregate a pushed fold computes over one operand column, aligned
-/// position-wise with the sink's accumulators. `kid` is `None` for a
-/// row-count (`count(*)` / `count(node)`); only the non-`DISTINCT`
+/// What one pushed aggregate folds per row: the row itself, one carried
+/// property column, or a per-row key count (`size(keys(var))` /
+/// `size(keys(properties(var)))`) the encoded columns answer from their
+/// validity — every carried column's non-null cells plus the caller's
+/// residual key counts, never a materialized property map.
+#[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PushedOperand {
+    /// `count(*)` / `count(node)` / `count(id(node))`: every kept row.
+    RowCount,
+    /// One property column the store carries.
+    Column(PropKeyId),
+    /// The row's property-key count: the carried columns' non-null cells
+    /// plus the compact residual record's keys ([`FoldRequest::residual_keys`]).
+    KeyCount,
+}
+
+/// One aggregate a pushed fold computes over one operand, aligned
+/// position-wise with the sink's accumulators. Only the non-`DISTINCT`
 /// `count`/`sum`/`avg`/`min`/`max` kinds are admissible, and any other
 /// kind declines the whole batch.
 #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PushedAgg {
     pub kind: AggregateKind,
-    pub kid: Option<PropKeyId>,
+    pub operand: PushedOperand,
 }
 
 /// One pushed fold's request: the answered timestamp, the batch's ids, the
 /// selection mask over them, the optional compiled predicate with its
-/// resolved row-invariant bounds, the caller's grouping, and the aggregates
-/// to land. The answer goes to the sink beside it ([`PropStore::fold`]).
+/// resolved row-invariant bounds, the caller's grouping, the aggregates to
+/// land, and — beside a [`PushedOperand::KeyCount`] aggregate — the rows'
+/// residual key counts. The answer goes to the sink beside it
+/// ([`PropStore::fold`]).
 #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
 #[derive(Clone, Copy)]
 pub(crate) struct FoldRequest<'a> {
@@ -115,6 +133,11 @@ pub(crate) struct FoldRequest<'a> {
     pub pred: Option<(&'a NodeBytecode, &'a [Value])>,
     pub key: GroupKeySource<'a>,
     pub aggs: &'a [PushedAgg],
+    /// Each row's property keys the store does not carry, aligned to `ids`
+    /// — the compact residual record's count the executor reads under one
+    /// guard (the store never reads a compact record). Required beside a
+    /// [`PushedOperand::KeyCount`] aggregate, absent otherwise.
+    pub residual_keys: Option<&'a [u32]>,
 }
 
 /// One pushed fold's answer for one group's rows: the column arithmetic a

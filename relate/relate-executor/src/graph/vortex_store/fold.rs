@@ -11,9 +11,13 @@
 //! cells — no per-row `Value` for a count, an exact integer sum, or a
 //! `min`/`max` cell (the extremum compare reads the typed buffer directly).
 //! A row-count-only fold reads no column at all: it counts the caller's
-//! dense group ids over the mask. The pushed predicate, when present, runs
-//! through the same vectorized evaluator [`super::filter`] runs
-//! ([`VortexStore::group_answer`] and the zone verdict), never a second one.
+//! dense group ids over the mask. The key-count operand
+//! (`size(keys(var))`) answers per row from every carried column's validity
+//! plus the caller's residual key counts — one typed decode per touched
+//! group per carried column, never a property map. The pushed predicate,
+//! when present, runs through the same vectorized evaluator
+//! [`super::filter`] runs ([`VortexStore::group_answer`] and the zone
+//! verdict), never a second one.
 //!
 //! Every answer is a [`PushedFold`] landed into the caller's seats through
 //! the accumulator's own accumulation, so a tier-specific aggregate
@@ -36,20 +40,18 @@ use crate::eval::bytecode::{NodeBytecode, ZoneAnswer};
 use crate::eval::{extreme_offer, Extreme};
 use crate::exec::chunk::{Column, ColumnData};
 use crate::exec::{AggAccum, TableStorage};
-use crate::graph::prop_store::{FoldRequest, GroupKeySource, PushedAgg};
+use crate::graph::prop_store::{FoldRequest, GroupKeySource, PushedAgg, PushedOperand};
 use crate::graph::{PropStore, PushedFold};
 use crate::group_key::GroupKey;
 
-/// Whether a row group's kept rows form one ascending contiguous run: a
-/// scan batch (a slice of the group's own rows) and a contiguous `id(n)`
-/// range do, while an `id(n)` list's scattered picks and a single point do
-/// not. A contiguous run reads the group's typed column once — the scan's
-/// later batches of the same group hit the decode — and a scattered slice
-/// reads only its requested cells ([`ColumnSource::group_cells`]), never
-/// the group's every row. Both shapes answer through the same
-/// accumulators.
+/// Whether a row group's kept rows form one ascending contiguous run — the
+/// scan batch and the contiguous `id(n)` range do, an `id(n)` list's
+/// scattered picks and a single point do not ([`column_source::contiguous`],
+/// the one rule the batch reads share). A contiguous run reads the group's
+/// typed column once and a scattered slice reads only its requested cells;
+/// both shapes answer through the same accumulators.
 fn contiguous_run(kept: &[(usize, usize)]) -> bool {
-    kept.len() >= 2 && kept.windows(2).all(|pair| pair[1].1 == pair[0].1 + 1)
+    column_source::contiguous(kept.iter().map(|&(_, row)| row))
 }
 
 /// One aggregate's running answer for one group while the batch's row
@@ -76,6 +78,16 @@ impl GroupAcc {
     }
 }
 
+/// One aggregate's resolved operand for the batch: the row itself, one
+/// carried column's name, or every carried key's `(interned id, name)` — the
+/// columns a key-count operand counts the non-null cells of, resolved once
+/// per batch.
+enum FoldOperand {
+    RowCount,
+    Column { kid: u32, name: Arc<str> },
+    KeyCount(Arc<[column_source::RequestedKey]>),
+}
+
 /// One row group's fold pass: the batch's snapshot, the caller's dense group
 /// ids, the aggregates-per-group count and the flat seat table, plus the one
 /// group and aggregate under fold.
@@ -89,7 +101,10 @@ struct FoldGroup<'a> {
     kept: &'a [(usize, usize)],
     whole_group: bool,
     agg: &'a PushedAgg,
-    operand: Option<&'a str>,
+    operand: &'a FoldOperand,
+    /// The kept rows' key counts, aligned to `kept` — present exactly when
+    /// the batch carries a key-count aggregate (`None` otherwise).
+    key_counts: Option<&'a [i64]>,
     agg_index: usize,
 }
 
@@ -106,6 +121,7 @@ impl VortexStore {
             pred,
             key,
             aggs,
+            residual_keys,
         } = req;
         // The base columns are immutable; a delta row's committed values
         // live in the overlay, which a columnar fold cannot merge.
@@ -126,17 +142,45 @@ impl VortexStore {
         {
             return Ok(false);
         }
-        // Each distinct aggregate operand resolves to this store's carried
-        // column once; a key the store does not carry declines the batch.
-        let mut operands: Vec<Option<Arc<str>>> = Vec::with_capacity(aggs.len());
+        // The key-count operand's residual half is the caller's (the
+        // executor reads the compact records); a request that carries one
+        // without the other is a broken seam, never a silently zero count.
+        let key_count = aggs
+            .iter()
+            .any(|agg| matches!(agg.operand, PushedOperand::KeyCount));
+        let residual: &[u32] = match (key_count, residual_keys) {
+            (true, Some(residual)) if residual.len() == ids.len() => residual,
+            (false, None) => &[],
+            _ => {
+                return Err(relate_core::Error::internal(
+                    "a pushed fold's residual key counts must align with its key-count operand",
+                ))
+            }
+        };
+        // Each aggregate operand resolves to this store's carried column
+        // once; a key the store does not carry declines the batch. A
+        // key-count operand resolves every carried column once per batch.
+        let mut key_columns: Option<Arc<[column_source::RequestedKey]>> = None;
+        let mut operands: Vec<FoldOperand> = Vec::with_capacity(aggs.len());
         for agg in aggs {
-            match agg.kid {
-                None => operands.push(None),
-                Some(kid) => match self.name(kid) {
-                    Some(name) if self.carries(kid) => operands.push(Some(name)),
+            operands.push(match agg.operand {
+                PushedOperand::RowCount => FoldOperand::RowCount,
+                PushedOperand::Column(kid) => match self.name(kid) {
+                    Some(name) if self.carries(kid) => FoldOperand::Column {
+                        kid: kid.raw(),
+                        name,
+                    },
                     _ => return Ok(false),
                 },
-            }
+                PushedOperand::KeyCount => {
+                    FoldOperand::KeyCount(Arc::clone(key_columns.get_or_insert_with(|| {
+                        self.keys()
+                            .iter()
+                            .filter_map(|&kid| self.name(kid).map(|name| (kid.raw(), name)))
+                            .collect()
+                    })))
+                }
+            });
         }
         // The grouping: one dense group id per row, and — in the values
         // mode — the distinct key values in first-seen order.
@@ -217,9 +261,13 @@ impl VortexStore {
         // the batch) but never bucketed or decoded — one increment per kept
         // row, no per-group allocation.
         if pred.is_none()
-            && aggs
-                .iter()
-                .all(|agg| agg.kind == AggregateKind::Count && agg.kid.is_none())
+            && aggs.iter().all(|agg| {
+                agg.kind == AggregateKind::Count
+                    && matches!(
+                        agg.operand,
+                        PushedOperand::RowCount | PushedOperand::KeyCount
+                    )
+            })
         {
             for &index in &active {
                 let base = dense[index] as usize * aggs.len();
@@ -260,6 +308,22 @@ impl VortexStore {
                 && kept
                     .iter()
                     .all(|&(index, _)| dense[index] == dense[kept[0].0]);
+            // The per-row key counts are the group's, not an aggregate's:
+            // every key-count aggregate of the batch folds the same counts,
+            // so they materialize once per touched group.
+            let key_counts: Option<Vec<i64>> =
+                match operands.iter().find_map(|operand| match operand {
+                    FoldOperand::KeyCount(columns) => Some(columns),
+                    _ => None,
+                }) {
+                    Some(columns) => {
+                        match self.key_count_rows(&parts, part, group, &kept, columns, residual)? {
+                            Some(counts) => Some(counts),
+                            None => return Ok(false),
+                        }
+                    }
+                    None => None,
+                };
             for (agg_index, agg) in aggs.iter().enumerate() {
                 let fold = FoldGroup {
                     parts: &parts,
@@ -271,7 +335,8 @@ impl VortexStore {
                     kept: &kept,
                     whole_group,
                     agg,
-                    operand: operands[agg_index].as_deref(),
+                    operand: &operands[agg_index],
+                    key_counts: key_counts.as_deref(),
                     agg_index,
                 };
                 if !self.fold_group(fold)? {
@@ -342,6 +407,7 @@ impl VortexStore {
             whole_group,
             agg,
             operand,
+            key_counts,
             agg_index,
         } = fold;
         // The row's seat: its dense group's slot for this aggregate in the
@@ -358,45 +424,57 @@ impl VortexStore {
         // a scattered slice reads only its requested cells.
         let typed_column = whole_group || contiguous_run(kept);
         match agg.kind {
-            AggregateKind::Count => {
-                let Some(operand) = operand else {
-                    // `count(*)` / `count(n)` / `count(id(n))`: every kept row.
+            AggregateKind::Count => match operand {
+                // `count(*)` / `count(n)` / `count(id(n))` / `count(size(keys(n)))`
+                // — an id and a key count are never null: every kept row.
+                FoldOperand::RowCount | FoldOperand::KeyCount(_) => {
                     for &(index, _) in kept {
                         let count = seat!(index, Count);
                         *count = count.checked_add(1).ok_or_else(|| {
                             relate_core::Error::internal("a pushed count overflows")
                         })?;
                     }
-                    return Ok(true);
-                };
-                // A whole group with no null answers from its statistics; a
-                // partial group is never answered from them, so it decodes no
-                // zone table — the whole column's statistics are the one
-                // per-statement cost a small scattered batch must not pay.
-                if whole_group {
-                    if let Some(zone) =
-                        self.source
-                            .zone_in(parts, part, agg_kid(agg), operand, group)?
-                    {
-                        if zone.null_count == 0 {
-                            for &(index, _) in kept {
-                                let count = seat!(index, Count);
-                                *count = count.checked_add(1).ok_or_else(|| {
-                                    relate_core::Error::internal("a pushed count overflows")
-                                })?;
+                    Ok(true)
+                }
+                FoldOperand::Column { kid, name } => {
+                    // A whole group with no null answers from its statistics; a
+                    // partial group is never answered from them, so it decodes no
+                    // zone table — the whole column's statistics are the one
+                    // per-statement cost a small scattered batch must not pay.
+                    if whole_group {
+                        if let Some(zone) = self.source.zone_in(parts, part, *kid, name, group)? {
+                            if zone.null_count == 0 {
+                                for &(index, _) in kept {
+                                    let count = seat!(index, Count);
+                                    *count = count.checked_add(1).ok_or_else(|| {
+                                        relate_core::Error::internal("a pushed count overflows")
+                                    })?;
+                                }
+                                return Ok(true);
                             }
-                            return Ok(true);
                         }
                     }
-                }
-                if typed_column {
-                    let Some(column) =
-                        self.operand_column(parts, part, group, agg_kid(agg), operand)?
-                    else {
+                    if typed_column {
+                        let Some(column) = self.operand_column(parts, part, group, *kid, name)?
+                        else {
+                            return Ok(false);
+                        };
+                        for &(index, row) in kept {
+                            if column.is_null(row) {
+                                continue;
+                            }
+                            let count = seat!(index, Count);
+                            *count = count.checked_add(1).ok_or_else(|| {
+                                relate_core::Error::internal("a pushed count overflows")
+                            })?;
+                        }
+                        return Ok(true);
+                    }
+                    let Some(cells) = self.kept_cells(parts, part, group, *kid, name, kept)? else {
                         return Ok(false);
                     };
-                    for &(index, row) in kept {
-                        if column.is_null(row) {
+                    for (&(index, _), cell) in kept.iter().zip(cells) {
+                        if cell.is_none() {
                             continue;
                         }
                         let count = seat!(index, Count);
@@ -404,28 +482,10 @@ impl VortexStore {
                             relate_core::Error::internal("a pushed count overflows")
                         })?;
                     }
-                    return Ok(true);
+                    Ok(true)
                 }
-                let Some(cells) =
-                    self.kept_cells(parts, part, group, agg_kid(agg), operand, kept)?
-                else {
-                    return Ok(false);
-                };
-                for (&(index, _), cell) in kept.iter().zip(cells) {
-                    if cell.is_none() {
-                        continue;
-                    }
-                    let count = seat!(index, Count);
-                    *count = count
-                        .checked_add(1)
-                        .ok_or_else(|| relate_core::Error::internal("a pushed count overflows"))?;
-                }
-                Ok(true)
-            }
+            },
             AggregateKind::Sum | AggregateKind::Avg => {
-                let Some(operand) = operand else {
-                    return Ok(false);
-                };
                 // Only an all-integer operand answers: the exact sum keeps the
                 // sequential accumulator's integer arithmetic and its exact
                 // divided average, where a reordered float sum would not match
@@ -442,54 +502,77 @@ impl VortexStore {
                         .ok_or_else(|| relate_core::Error::internal("a pushed sum overflows"))?;
                     Ok(())
                 };
-                if typed_column {
-                    let Some(column) =
-                        self.operand_column(parts, part, group, agg_kid(agg), operand)?
-                    else {
-                        return Ok(false);
-                    };
-                    let ColumnData::Int(cells) = column.data() else {
-                        return Ok(false);
-                    };
-                    for &(index, row) in kept {
-                        if column.is_null(row) {
-                            continue;
+                match operand {
+                    FoldOperand::RowCount => Ok(false),
+                    FoldOperand::KeyCount(_) => {
+                        let Some(counts) = key_counts else {
+                            return Ok(false);
+                        };
+                        for (&(index, _), &count) in kept.iter().zip(counts) {
+                            add(index, count)?;
                         }
-                        add(index, cells[row])?;
+                        Ok(true)
+                    }
+                    FoldOperand::Column { kid, name } => {
+                        if typed_column {
+                            let Some(column) =
+                                self.operand_column(parts, part, group, *kid, name)?
+                            else {
+                                return Ok(false);
+                            };
+                            let ColumnData::Int(cells) = column.data() else {
+                                return Ok(false);
+                            };
+                            for &(index, row) in kept {
+                                if column.is_null(row) {
+                                    continue;
+                                }
+                                add(index, cells[row])?;
+                            }
+                            return Ok(true);
+                        }
+                        let Some(cells) = self.kept_cells(parts, part, group, *kid, name, kept)?
+                        else {
+                            return Ok(false);
+                        };
+                        for (&(index, _), cell) in kept.iter().zip(cells) {
+                            match cell {
+                                None => {}
+                                Some(Value::Int(value)) => add(index, value)?,
+                                // A float, string or other operand group leaves the
+                                // exact arithmetic; the decoded fold answers it.
+                                Some(_) => return Ok(false),
+                            }
+                        }
+                        Ok(true)
+                    }
+                }
+            }
+            AggregateKind::Min | AggregateKind::Max => {
+                let min = agg.kind == AggregateKind::Min;
+                let extreme = if min { Extreme::Min } else { Extreme::Max };
+                // The key-count operand's extremum is over its per-row
+                // integer counts; the per-row values exist for every kept
+                // row, so no group-level statistic answers it.
+                if let FoldOperand::KeyCount(_) = operand {
+                    let Some(counts) = key_counts else {
+                        return Ok(false);
+                    };
+                    for (&(index, _), &count) in kept.iter().zip(counts) {
+                        let best = seat!(index, Extreme);
+                        extreme_offer(best, extreme, Value::Int(count), Value::order_by_cmp);
                     }
                     return Ok(true);
                 }
-                let Some(cells) =
-                    self.kept_cells(parts, part, group, agg_kid(agg), operand, kept)?
-                else {
+                let FoldOperand::Column { kid, name } = operand else {
                     return Ok(false);
                 };
-                for (&(index, _), cell) in kept.iter().zip(cells) {
-                    match cell {
-                        None => {}
-                        Some(Value::Int(value)) => add(index, value)?,
-                        // A float, string or other operand group leaves the
-                        // exact arithmetic; the decoded fold answers it.
-                        Some(_) => return Ok(false),
-                    }
-                }
-                Ok(true)
-            }
-            AggregateKind::Min | AggregateKind::Max => {
-                let Some(operand) = operand else {
-                    return Ok(false);
-                };
-                let min = agg.kind == AggregateKind::Min;
-                let extreme = if min { Extreme::Min } else { Extreme::Max };
                 // A whole group answers from its statistics unless the
                 // column carries no bound there (an all-null group, a
                 // NaN-bearing float); a partial group decodes the column
                 // once and walks its kept cells.
                 if whole_group {
-                    if let Some(zone) =
-                        self.source
-                            .zone_in(parts, part, agg_kid(agg), operand, group)?
-                    {
+                    if let Some(zone) = self.source.zone_in(parts, part, *kid, name, group)? {
                         // The writer's float bound is not Cypher's ordering
                         // (a NaN sorts past infinity there and is excluded
                         // from the stored bound), so only the exactly
@@ -514,9 +597,7 @@ impl VortexStore {
                     // The kept cells read from the column's own typed buffer —
                     // never `Column::value_at` — so a folded extremum builds no
                     // property value beyond the group's one landed answer.
-                    let Some(column) =
-                        self.operand_column(parts, part, group, agg_kid(agg), operand)?
-                    else {
+                    let Some(column) = self.operand_column(parts, part, group, *kid, name)? else {
                         return Ok(false);
                     };
                     for &(index, row) in kept {
@@ -535,9 +616,7 @@ impl VortexStore {
                     }
                     return Ok(true);
                 }
-                let Some(cells) =
-                    self.kept_cells(parts, part, group, agg_kid(agg), operand, kept)?
-                else {
+                let Some(cells) = self.kept_cells(parts, part, group, *kid, name, kept)? else {
                     return Ok(false);
                 };
                 for (&(index, _), cell) in kept.iter().zip(cells) {
@@ -551,6 +630,50 @@ impl VortexStore {
             }
             _ => Ok(false),
         }
+    }
+
+    /// One row group's per-row key counts (`size(keys(var))`): every carried
+    /// column's non-null cells for the kept rows — the group's typed column
+    /// for a whole or contiguous slice, the kept cells for a scattered one —
+    /// plus the caller's residual count. `Ok(None)` declines: a carried key
+    /// missing from the part.
+    fn key_count_rows(
+        &self,
+        parts: &column_source::Parts,
+        part: usize,
+        group: usize,
+        kept: &[(usize, usize)],
+        columns: &[column_source::RequestedKey],
+        residual: &[u32],
+    ) -> Result<Option<Vec<i64>>> {
+        let typed_column =
+            kept.len() == self.source.group_rows(parts, part, group)? || contiguous_run(kept);
+        let mut counts: Vec<i64> = kept
+            .iter()
+            .map(|&(index, _)| i64::from(residual[index]))
+            .collect();
+        for (kid, name) in columns {
+            if typed_column {
+                let Some(column) = self.operand_column(parts, part, group, *kid, name)? else {
+                    return Ok(None);
+                };
+                for (slot, &(_, row)) in kept.iter().enumerate() {
+                    if !column.is_null(row) {
+                        counts[slot] += 1;
+                    }
+                }
+                continue;
+            }
+            let Some(cells) = self.kept_cells(parts, part, group, *kid, name, kept)? else {
+                return Ok(None);
+            };
+            for (slot, cell) in cells.into_iter().enumerate() {
+                if cell.is_some() {
+                    counts[slot] += 1;
+                }
+            }
+        }
+        Ok(Some(counts))
     }
 
     /// A partial row group's kept operand cells: the group's chunk read once
@@ -643,14 +766,6 @@ impl VortexStore {
         }
         Ok(true)
     }
-}
-
-/// The raw interned id of an aggregate's operand column (present whenever
-/// its `Some` operand was resolved).
-fn agg_kid(agg: &PushedAgg) -> u32 {
-    agg.kid
-        .expect("the operand name resolved only for a kid-bearing aggregate")
-        .raw()
 }
 
 impl TableStorage {

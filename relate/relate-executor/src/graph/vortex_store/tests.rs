@@ -748,3 +748,43 @@ fn the_cell_read_materializes_only_the_requested_cells() {
         "three cells, not the groups' rows"
     );
 }
+
+/// A promoted column whose nulls fill whole chunks — the writer dictionary-
+/// encodes it, so each chunk's stored codes are indexes into a values array
+/// and a null is an out-of-range code. The typed column read keeps the
+/// nulls (it never mistakes the code child for the column), and the per-cell
+/// read agrees with it.
+#[test]
+fn a_dictionary_encoded_null_run_keeps_its_nulls() {
+    let ids: Vec<i64> = (0..24).collect();
+    let vs: Vec<Option<Value>> = ids
+        .iter()
+        .map(|&id| (id < 8).then_some(Value::Int(id % 4)))
+        .collect();
+    let store = staged_store(4, vec![table(&ids, &[("v", vs.clone())], 8)]);
+    let kid = carried_kid(&store, "v");
+    let column = store.columns(4, &ids, &[kid]).unwrap().expect("typed");
+    let typed: Vec<Value> = (0..ids.len()).map(|row| column[0].value_at(row)).collect();
+    let expected: Vec<Value> = vs
+        .iter()
+        .map(|cell| cell.clone().unwrap_or(Value::Null))
+        .collect();
+    assert_eq!(typed, expected, "the typed column keeps the null run");
+    let parts = store.source.snapshot();
+    for group in 0..3 {
+        let rows: Vec<usize> = (0..8).collect();
+        let cells = store
+            .source
+            .group_cells(
+                &parts,
+                0,
+                group,
+                super::column_source::GroupColumn::Key(kid.raw(), "v"),
+                &rows,
+            )
+            .unwrap()
+            .expect("cells");
+        let expected: Vec<Option<Value>> = vs[group * 8..group * 8 + 8].to_vec();
+        assert_eq!(cells, expected, "the per-cell read agrees on group {group}");
+    }
+}

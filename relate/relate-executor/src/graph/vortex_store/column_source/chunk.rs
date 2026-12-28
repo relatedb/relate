@@ -5,9 +5,10 @@
 //! a running group cursor with dense (`id - id_min`) offsets — and the gather
 //! then reads the decoded typed buffers directly, never a typed -> `Value` ->
 //! typed round trip. The values-only shape ([`ColumnSource::chunk_values`])
-//! instead reads each touched group's chunk once and materializes only the
-//! requested cells, so the aggregate and row-fill reads cost the ids, not the
-//! groups' rows.
+//! takes a contiguous run's cells from the same decoded typed group buffer
+//! (one per touched group per key) and a scattered selection's cells from
+//! each touched group's chunk, so a scattered read costs the ids it names,
+//! never the groups' rows.
 
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -41,13 +42,14 @@ impl ColumnSource {
     }
 
     /// One promoted key's cells for `ids` in order — the values-only batch
-    /// read (`PropStore::slice`, the aggregate and row-fill shape): each
-    /// touched group's chunk array is read once and only the requested rows'
-    /// cells decoded, so the work is bounded by the ids and the groups they
-    /// touch, never by the groups' row counts. `Ok(None)` when the source
-    /// cannot answer the whole batch (an id it does not hold, or a part where
-    /// `key` is residual), so the caller falls back exactly as the typed
-    /// gather's decline does.
+    /// read (`PropStore::slice`, the aggregate, projection, `ORDER BY`,
+    /// grouping-key and row-fill shape). A contiguous run per touched group
+    /// takes the group's decoded typed buffer once ([`Self::group_cells`]);
+    /// a scattered selection reads each touched group's chunk once and
+    /// decodes only its requested cells, so it is bounded by the ids it
+    /// names. `Ok(None)` when the source cannot answer the whole batch (an
+    /// id it does not hold, or a part where `key` is residual), so the
+    /// caller falls back exactly as the typed gather's decline does.
     pub(in crate::graph::vortex_store) fn chunk_values(
         &self,
         ids: &[NodeId],

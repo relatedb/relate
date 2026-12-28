@@ -462,10 +462,14 @@ impl<'a> SinkProjection<'a> {
             .as_ref()
             .and_then(|b| locate_row(b, &self.cursor, row));
         for (index, slot) in self.slots.iter().enumerate() {
+            // A resolved slice answers the item even when the row's cell is
+            // absent: `None` there is the null the evaluator would read, not
+            // an unresolved item — only a missing slice falls to the
+            // evaluator (and its point read).
             let prepared = match (batch.as_ref(), pos) {
                 (Some(b), Some(pos)) => b.items[index]
                     .as_ref()
-                    .and_then(|values| values.get(pos).cloned().flatten()),
+                    .map(|values| values.get(pos).cloned().flatten().unwrap_or(Value::Null)),
                 _ => None,
             };
             values.push(match prepared {
@@ -530,20 +534,23 @@ fn incoming_property(
 
 /// The row's position in the resolved chunk: advance the cursor forward until
 /// it names the row's node id (the walk offers a chunk's candidates in id
-/// order, and a candidate that produced no row is skipped). `None` when the
-/// row's node is not a remaining chunk id, so the item falls to the evaluator.
+/// order, and a candidate that produced no row is skipped). A row behind the
+/// cursor — a window's winners re-offered in key order rather than id order —
+/// is found by binary search over the chunk's ascending ids. `None` when the
+/// row's node is not a chunk id at all, so the item falls to the evaluator.
 fn locate_row(batch: &ChunkBatch, cursor: &Cell<usize>, row: &Row) -> Option<usize> {
     let Some(Value::Node(node)) = row.get_name(&batch.var) else {
         return None;
     };
     let mut pos = cursor.get();
-    while pos < batch.ids.len() && batch.ids[pos] != node.id {
+    while pos < batch.ids.len() && batch.ids[pos] < node.id {
         pos += 1;
     }
-    (pos < batch.ids.len()).then(|| {
+    if pos < batch.ids.len() && batch.ids[pos] == node.id {
         cursor.set(pos + 1);
-        pos
-    })
+        return Some(pos);
+    }
+    batch.ids.binary_search(&node.id).ok()
 }
 
 /// Whether `expr` is a `properties(var)` or `keys(var)` call — the builtins

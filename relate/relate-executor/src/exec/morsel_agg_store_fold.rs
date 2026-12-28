@@ -10,17 +10,20 @@
 //! The executor owns every Cypher decision: the grouping key is evaluated
 //! per row here (a property column already fetched for the batch, `id(n)`,
 //! the node stub, or any expression through the evaluator), and only
-//! non-distinct `count`/`sum`/`avg`/`min`/`max` over a property column (or
-//! a row count) is offered. A shape the store declines — a float sum, an
-//! expression operand, a write delta — falls back to the per-row offers,
-//! which answer it exactly as before the pushdown.
+//! non-distinct `count`/`sum`/`avg`/`min`/`max` over a property column, a
+//! row count, or the per-row key count (`size(keys(n))` /
+//! `size(keys(properties(n)))` — the columns' validity plus the compact
+//! residual record, which the executor reads here and the store folds) is
+//! offered. A shape the store declines — a float sum, any other expression
+//! operand, a write delta — falls back to the per-row offers, which answer
+//! it exactly as before the pushdown.
 
 use relate_core::{NodeId, Result};
 use relate_ir::AggregateKind;
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::SelectionMask;
-use crate::graph::{FoldRequest, GroupKeySource, PushedAgg};
+use crate::graph::{FoldRequest, GroupKeySource, PushedAgg, PushedOperand};
 use crate::overlay::ExecGraph;
 
 use super::morsel_agg::sync_group_charge;
@@ -59,11 +62,32 @@ pub(super) fn try_push_zero_hop_fold(
     let Some(pushed) = pushed_aggs(graph, aggs) else {
         return Ok(false);
     };
+    // The key-count operand's residual half: the compact records' keys the
+    // store does not carry, read under one guard. A row without a live
+    // record declines the batch (the per-row offers answer it).
+    let residual: Option<Vec<u32>> = if pushed
+        .iter()
+        .any(|agg| matches!(agg.operand, PushedOperand::KeyCount))
+    {
+        match graph
+            .base()
+            .residual_key_counts(ts, surviving, store.as_ref())
+        {
+            Some(counts) => Some(counts),
+            None => return Ok(false),
+        }
+    } else {
+        None
+    };
     // Every row's group slot, through the lane's own grouping policy: a
     // vacant group opens (and charges) exactly as the per-row path would.
     // An ungrouped fold has the one group: it opens that seat once instead
     // of re-opening it per row.
     let mut dense: Vec<u32> = Vec::with_capacity(surviving.len());
+    // Only a grouping key's expression reads the scratch row during the
+    // fold; a key-count operand is answered from the columns, so it pays no
+    // per-row node stub here.
+    let keys_need_row = keys.iter().any(ZeroHopOperand::needs_row);
     let key_source =
         if keys.is_empty() {
             group_slot_for_row(
@@ -80,7 +104,7 @@ pub(super) fn try_push_zero_hop_fold(
             GroupKeySource::None
         } else {
             for (row_idx, &id) in surviving.iter().enumerate() {
-                if scratch.needs_row {
+                if keys_need_row {
                     if let Some(name) = var_name {
                         scratch.row.insert(
                             name.to_owned(),
@@ -114,6 +138,7 @@ pub(super) fn try_push_zero_hop_fold(
             pred: None,
             key: key_source,
             aggs: &pushed,
+            residual_keys: residual.as_deref(),
         },
         &mut table.storage,
     )?;
@@ -124,29 +149,33 @@ pub(super) fn try_push_zero_hop_fold(
 }
 
 /// The batch's aggregates as the store's wire: a row count (`count(*)`,
-/// `count(n)`, `count(id(n))` — an id is never null) or a non-distinct
-/// count/sum/avg/min/max over one carried property column. `None` declines
-/// the whole batch — an expression or node operand, a distinct aggregate, or
-/// an operator this lane never admits.
+/// `count(n)`, `count(id(n))` — an id is never null), a non-distinct
+/// count/sum/avg/min/max over one carried property column, or the per-row
+/// property-key count (`size(keys(n))` / `size(keys(properties(n)))`, the
+/// columns' validity plus the residual record — the one expression operand
+/// the encoded columns answer). `None` declines the whole batch — any other
+/// expression or node operand, a distinct aggregate, or an operator this
+/// lane never admits.
 fn pushed_aggs(graph: &ExecGraph<'_>, aggs: &[ZeroHopAgg<'_>]) -> Option<Vec<PushedAgg>> {
     let mut pushed = Vec::with_capacity(aggs.len());
     for agg in aggs {
-        let kid = match &agg.operand {
+        let operand = match &agg.operand {
             ZeroHopOperand::Star | ZeroHopOperand::Node | ZeroHopOperand::NodeId => {
                 if agg.kind != AggregateKind::Count {
                     return None;
                 }
-                None
+                PushedOperand::RowCount
             }
-            ZeroHopOperand::Prop(prop) => Some(
+            ZeroHopOperand::Prop(prop) => PushedOperand::Column(
                 prop.0
                     .with_str(|text| graph.prop_key_id_resolved(text, prop.1))?,
             ),
+            ZeroHopOperand::KeysCount { .. } => PushedOperand::KeyCount,
             ZeroHopOperand::Expr(_) | ZeroHopOperand::Substring { .. } => return None,
         };
         pushed.push(PushedAgg {
             kind: agg.kind,
-            kid,
+            operand,
         });
     }
     Some(pushed)

@@ -286,9 +286,9 @@ pub(super) fn group_slot_for_row(
             ZeroHopOperand::Prop(_) => scratch.key_buf(k_idx)[row_idx]
                 .clone()
                 .unwrap_or(Value::Null),
-            ZeroHopOperand::Expr(expr) | ZeroHopOperand::Substring { expr, .. } => {
-                eval(graph, &scratch.row, expr, params)?
-            }
+            ZeroHopOperand::Expr(expr)
+            | ZeroHopOperand::Substring { expr, .. }
+            | ZeroHopOperand::KeysCount { expr } => eval(graph, &scratch.row, expr, params)?,
             ZeroHopOperand::Star => unreachable!("keys never hold Star"),
         };
         scratch.key_vals.push(val);
@@ -652,7 +652,9 @@ fn eval_surviving_batch(
                     let val = scratch.agg_buf(a_idx)[i].take().unwrap_or(Value::Null);
                     accs[a_idx].offer_val(graph, &val, &mut table.retained)?;
                 }
-                ZeroHopOperand::Expr(expr) | ZeroHopOperand::Substring { expr, .. } => {
+                ZeroHopOperand::Expr(expr)
+                | ZeroHopOperand::Substring { expr, .. }
+                | ZeroHopOperand::KeysCount { expr } => {
                     let val = eval(graph, &scratch.row, expr, params)?;
                     accs[a_idx].offer_val(graph, &val, &mut table.retained)?;
                 }
