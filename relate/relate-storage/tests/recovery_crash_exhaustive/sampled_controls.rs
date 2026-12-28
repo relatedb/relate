@@ -12,69 +12,16 @@ use std::collections::BTreeSet;
 use super::canaries::checkpoint_calls;
 use super::*;
 use crate::oracle::Kind;
-use crate::sampled_defects::{Loss, Root, Text};
+use crate::sampled_defects::{Kill, Loss, Root, Text, SAMPLE_PART_HASH};
 use proptest::test_runner::Config;
 
-/// An admitted finding of one entry and the context it is judged in, with every
-/// condition of the signature at its first alternative.
 struct Case {
     entry: &'static SampledFailure,
     codec: SnapshotCodecKind,
     located: Located,
     steps: Vec<Step>,
-    fired: Vec<usize>,
+    kills: Vec<Kill>,
     roots: Option<Vec<&'static str>>,
-    fresh: Vec<bool>,
-    states: Option<(Json, Json)>,
-}
-
-struct Fixed(Option<(Json, Json)>);
-
-impl StateSource for Fixed {
-    fn of(&self, _: &Located) -> Option<(Json, Json)> {
-        self.0.clone()
-    }
-}
-
-/// A node list state: `ids` nodes, nothing else.
-fn graph(ids: &[u64]) -> Json {
-    serde_json::json!({
-        "nodes": ids.iter().map(|id| serde_json::json!({"id": id})).collect::<Vec<_>>(),
-        "rels": [],
-        "commit_ts": 7,
-    })
-}
-
-const HASH: &str = "0123456789abcdef0123456789abcdef";
-
-/// The finding text and, for a state mismatch, the states a `text` is shown by.
-fn shown_by(text: Text) -> (String, Option<(Json, Json)>) {
-    match text {
-        Text::NodesLost => (
-            "recovered state is not prefix 2: got {} want {}".into(),
-            Some((graph(&[]), graph(&[1, 2]))),
-        ),
-        Text::SomeNodesLost => (
-            "recovered state is not prefix 2: got {} want {}".into(),
-            Some((graph(&[1]), graph(&[1, 2]))),
-        ),
-        Text::ChangedOnDisk => (
-            "the markdown vault changed on disk while uncheckpointed writes were pending (deleted: a.md)".into(),
-            None,
-        ),
-        Text::MissingNodesPart => (
-            format!("open failed: storage error: missing nodes/5-100-{HASH}.parquet"),
-            None,
-        ),
-        Text::MissingRelationshipsPart => (
-            format!("open failed: storage error: missing relationships/5-100-{HASH}.parquet"),
-            None,
-        ),
-        Text::ManifestMissing => (
-            "manifest.json is missing but snapshot object nodes/x exists".into(),
-            None,
-        ),
-    }
 }
 
 fn finding(entry: &SampledFailure, detail: String, persistence: Persistence) -> Located {
@@ -96,19 +43,25 @@ fn dir_order() -> Persistence {
 }
 
 fn baseline(entry: &'static SampledFailure) -> Case {
-    let (detail, states) = shown_by(entry.texts[0].value);
-    let (steps, fired, roots, fresh) = match entry.root {
+    let detail = entry.texts[0].value.sample_detail();
+    let (steps, kills, roots) = match entry.root {
         Root::Kill => (
             vec![Step::AppendA, Step::Checkpoint, Step::Restart, Step::Sync],
-            vec![1],
+            vec![Kill {
+                step: 1,
+                op: 1,
+                fresh_store: false,
+            }],
             Some(vec![entry.ticket]),
-            vec![false],
         ),
         Root::FreshStore(_) => (
             vec![Step::Checkpoint, Step::Restart, Step::Checkpoint],
-            vec![0],
+            vec![Kill {
+                step: 0,
+                op: 0,
+                fresh_store: true,
+            }],
             Some(Vec::new()),
-            vec![true],
         ),
     };
     Case {
@@ -116,24 +69,19 @@ fn baseline(entry: &'static SampledFailure) -> Case {
         codec: entry.codec,
         located: finding(entry, detail, Persistence::PowerLoss),
         steps,
-        fired,
+        kills,
         roots,
-        fresh,
-        states,
     }
 }
 
 impl Case {
     fn judged(&self, f: impl FnOnce(&Judged<'_>, &Located) -> bool) -> bool {
-        let states = Fixed(self.states.clone());
         let roots = self.roots.as_deref();
         let judged = Judged {
             codec: self.codec,
             steps: &self.steps,
-            fired: &self.fired,
+            kills: &self.kills,
             roots,
-            fresh: &self.fresh,
-            states: &states,
         };
         f(&judged, &self.located)
     }
@@ -186,7 +134,7 @@ fn the_unperturbed_finding_of_every_entry_is_listed_under_that_entry() {
         }
         for alt in entry.texts {
             let mut case = baseline(entry);
-            (case.located.finding.detail, case.states) = shown_by(alt.value);
+            case.located.finding.detail = alt.value.sample_detail();
             assert!(case.matched(), "{:?} is admitted", alt.value);
         }
     }
@@ -197,11 +145,11 @@ fn the_unperturbed_finding_of_every_entry_is_listed_under_that_entry() {
 fn a_finding_with_no_checkpoint_kill_in_its_epoch_is_unlisted() {
     each_case(|case| {
         let mut none = baseline(case.entry);
-        none.fired.clear();
+        none.kills.clear();
         assert!(none.listed().is_none(), "no kill: {}", case.entry.summary);
 
         let mut earlier = baseline(case.entry);
-        let kill = earlier.fired[0];
+        let kill = earlier.kills[0].step;
         earlier.steps.insert(kill + 2, Step::PowerCut);
         assert!(
             earlier.listed().is_none(),
@@ -232,8 +180,6 @@ fn a_finding_under_another_persistence_class_is_unlisted() {
     });
 }
 
-/// Wrong text: another entry's text, text of the right kind of finding with a
-/// different shape, and text where the states are no pure loss of nodes.
 #[test]
 fn a_finding_with_the_wrong_text_is_unlisted() {
     each_case(|case| {
@@ -244,7 +190,6 @@ fn a_finding_with_the_wrong_text_is_unlisted() {
         ] {
             let mut crafted = baseline(case.entry);
             crafted.located.finding.detail = text.clone();
-            crafted.states = Some((graph(&[1, 2]), graph(&[1, 2])));
             assert!(
                 crafted.listed().is_none(),
                 "{text:?}: {}",
@@ -252,28 +197,8 @@ fn a_finding_with_the_wrong_text_is_unlisted() {
             );
         }
     });
-    // A state mismatch that is not a pure loss of nodes: a node the expected
-    // state does not hold, extra nodes, a changed counter.
-    let vault = &SAMPLED_FAILURES[0];
-    for states in [
-        (graph(&[1, 9]), graph(&[1, 2])),
-        (graph(&[1, 2, 3]), graph(&[1, 2])),
-        (graph(&[1, 2]), graph(&[1, 2])),
-        (
-            serde_json::json!({"nodes": [], "rels": [], "commit_ts": 8}),
-            graph(&[1, 2]),
-        ),
-    ] {
-        let mut crafted = baseline(vault);
-        crafted.states = Some(states.clone());
-        assert!(crafted.listed().is_none(), "{states:?}");
-    }
-    let mut crafted = baseline(vault);
-    crafted.states = None;
-    assert!(crafted.listed().is_none(), "no rebuilt states");
 }
 
-/// A text that is another entry's, under this entry's kinds.
 #[test]
 fn another_entrys_text_is_unlisted_under_these_kinds() {
     for entry in &SAMPLED_FAILURES {
@@ -283,7 +208,7 @@ fn another_entrys_text_is_unlisted_under_these_kinds() {
                     continue;
                 }
                 let mut crafted = baseline(entry);
-                (crafted.located.finding.detail, crafted.states) = shown_by(alt.value);
+                crafted.located.finding.detail = alt.value.sample_detail();
                 assert!(
                     crafted.listed().is_none(),
                     "{:?} under {}",
@@ -302,29 +227,29 @@ fn a_wrong_parquet_part_path_is_unlisted() {
     let open = "open failed: storage error: missing ";
     let wrong = |dir: &str| {
         vec![
-            format!("{open}{dir}/5-100-{HASH}.json"),
-            format!("{open}{dir}/5-100-{}.parquet", &HASH[..31]),
-            format!("{open}{dir}/5-100-{HASH}0.parquet"),
-            format!("{open}{dir}/5-{HASH}.parquet"),
-            format!("{open}{dir}/5-100-{HASH}-1.parquet"),
-            format!("{open}{dir}/x-100-{HASH}.parquet"),
+            format!("{open}{dir}/5-100-{SAMPLE_PART_HASH}.json"),
+            format!("{open}{dir}/5-100-{}.parquet", &SAMPLE_PART_HASH[..31]),
+            format!("{open}{dir}/5-100-{SAMPLE_PART_HASH}0.parquet"),
+            format!("{open}{dir}/5-{SAMPLE_PART_HASH}.parquet"),
+            format!("{open}{dir}/5-100-{SAMPLE_PART_HASH}-1.parquet"),
+            format!("{open}{dir}/x-100-{SAMPLE_PART_HASH}.parquet"),
             format!("{open}{dir}/5-100-{}.parquet", "g".repeat(32)),
-            format!("{open}{dir}/sub/5-100-{HASH}.parquet"),
-            format!("open failed: storage error: gone {dir}/5-100-{HASH}.parquet"),
-            format!("{open}{dir}/5-100-{HASH}.parquet and more"),
-            format!("{dir}/5-100-{HASH}.parquet"),
+            format!("{open}{dir}/sub/5-100-{SAMPLE_PART_HASH}.parquet"),
+            format!("open failed: storage error: gone {dir}/5-100-{SAMPLE_PART_HASH}.parquet"),
+            format!("{open}{dir}/5-100-{SAMPLE_PART_HASH}.parquet and more"),
+            format!("{dir}/5-100-{SAMPLE_PART_HASH}.parquet"),
         ]
     };
     for (text, dir, other) in [
         (Text::MissingNodesPart, "nodes", "relationships"),
         (Text::MissingRelationshipsPart, "relationships", "nodes"),
     ] {
-        let own = format!("{open}{dir}/5-100-{HASH}.parquet");
-        assert!(text.shown_by(&own, None), "{own}");
-        let foreign = format!("{open}{other}/5-100-{HASH}.parquet");
-        assert!(!text.shown_by(&foreign, None), "{foreign}");
+        let own = format!("{open}{dir}/5-100-{SAMPLE_PART_HASH}.parquet");
+        assert!(text.shown_by(&own), "{own}");
+        let foreign = format!("{open}{other}/5-100-{SAMPLE_PART_HASH}.parquet");
+        assert!(!text.shown_by(&foreign), "{foreign}");
         for detail in wrong(dir) {
-            assert!(!text.shown_by(&detail, None), "{text:?}: {detail}");
+            assert!(!text.shown_by(&detail), "{text:?}: {detail}");
         }
     }
     // Through the predicate: the entry that names both parts refuses a path
@@ -350,7 +275,12 @@ fn a_wrong_parquet_part_path_is_unlisted() {
 #[test]
 fn a_finding_of_another_codec_or_kind_is_unlisted() {
     each_case(|case| {
-        for codec in [SnapshotCodecKind::Markdown, SnapshotCodecKind::Parquet] {
+        for codec in [
+            SnapshotCodecKind::Markdown,
+            SnapshotCodecKind::Parquet,
+            SnapshotCodecKind::Json,
+            SnapshotCodecKind::Folder,
+        ] {
             if codec == case.entry.codec {
                 continue;
             }
@@ -386,6 +316,32 @@ fn a_finding_of_another_codec_or_kind_is_unlisted() {
     });
 }
 
+#[test]
+fn matches_compares_kinds_as_sets() {
+    let base = &SAMPLED_FAILURES[0];
+    let unordered = SampledFailure {
+        kinds: &[Kind::StateMismatch, Kind::OpenFailed],
+        ..*base
+    };
+    let mut case = baseline(base);
+    case.located.finding.kinds = BTreeSet::from([Kind::OpenFailed, Kind::StateMismatch]);
+    assert!(
+        case.judged(|judged, located| unordered.matches(judged, located).is_some()),
+        "unordered kinds slice must match equal BTreeSet"
+    );
+    case.located.finding.kinds = BTreeSet::from([Kind::OpenFailed]);
+    assert!(
+        case.judged(|judged, located| unordered.matches(judged, located).is_none()),
+        "proper subset must not match"
+    );
+    case.located.finding.kinds =
+        BTreeSet::from([Kind::OpenFailed, Kind::StateMismatch, Kind::SuffixHole]);
+    assert!(
+        case.judged(|judged, located| unordered.matches(judged, located).is_none()),
+        "proper superset must not match"
+    );
+}
+
 /// Root binding: a kill-rooted entry needs a killed checkpoint of its own
 /// ticket in the epoch; a fresh-store entry needs the first publication killed
 /// and a later checkpoint.
@@ -417,7 +373,7 @@ fn a_finding_without_its_root_is_unlisted() {
         }
         Root::FreshStore(_) => {
             let mut not_fresh = baseline(case.entry);
-            not_fresh.fresh = vec![false];
+            not_fresh.kills[0].fresh_store = false;
             assert!(not_fresh.listed().is_none(), "not the first publication");
             let mut no_checkpoint = baseline(case.entry);
             no_checkpoint.steps = vec![Step::Checkpoint, Step::Restart];
@@ -428,11 +384,6 @@ fn a_finding_without_its_root_is_unlisted() {
             kill_only.roots = None;
             kill_only.steps = vec![Step::Checkpoint, Step::Restart];
             assert!(kill_only.listed().is_none(), "the kill's own judging");
-            // The first publication's kill followed by a further killed
-            // checkpoint (the later checkpoint, itself killed) is the
-            // `Earlier` position: listed with it, unlisted when the fresh
-            // kill is the later one (nothing follows it) or the entry does
-            // not name the position.
             let mut earlier = baseline(case.entry);
             earlier.steps = vec![
                 Step::Checkpoint,
@@ -440,15 +391,26 @@ fn a_finding_without_its_root_is_unlisted() {
                 Step::Checkpoint,
                 Step::Restart,
             ];
-            earlier.fired = vec![0, 2];
-            earlier.fresh = vec![true, false];
+            earlier.kills = vec![
+                Kill {
+                    step: 0,
+                    op: 0,
+                    fresh_store: true,
+                },
+                Kill {
+                    step: 2,
+                    op: 2,
+                    fresh_store: false,
+                },
+            ];
             assert!(earlier.listed().is_some(), "the earlier fresh kill");
-            earlier.fresh = vec![false, true];
+            earlier.kills[0].fresh_store = false;
+            earlier.kills[1].fresh_store = true;
             assert!(
                 earlier.listed().is_none(),
                 "the fresh kill has nothing after it"
             );
-            earlier.fresh = vec![false, false];
+            earlier.kills[1].fresh_store = false;
             assert!(earlier.listed().is_none(), "no fresh kill");
         }
     });
@@ -490,7 +452,13 @@ fn a_checkpoint_killed_before_its_pin_is_not_a_fired_kill() {
             ];
             ran(&ops, codec, &bound, &mut Attributions::default())
                 .expect("runs")
-                .map(|ran| ran.trail.fired)
+                .map(|ran| {
+                    ran.trail
+                        .kills
+                        .iter()
+                        .map(|kill| kill.step)
+                        .collect::<Vec<_>>()
+                })
         };
         for after in 0..=rotation.min(total - 1) {
             if after < rotation {
@@ -553,25 +521,95 @@ fn a_kill_before_the_pin_leaves_no_finding_whatever_follows() {
     }
 }
 
-/// A power cut after a vault checkpoint kill whose image still carries the
-/// kill's lost roll-forward stops the run (the cut recovers elsewhere); the
-/// stop is attributed to the listed entry whose finding the cut image shows,
-/// and counted under its ticket.
 #[test]
+#[cfg(feature = "parquet")]
 fn a_cut_after_a_listed_kill_is_attributed_and_counted() {
-    let ops = [
-        Op::Killed(Step::AppendA, 3),
-        Op::Plain(Step::AppendB),
-        Op::Killed(Step::Checkpoint, 36),
-        Op::Plain(Step::PowerCut),
-    ];
-    let codec = SnapshotCodecKind::Markdown;
-    let mut tally = Attributions::default();
+    let codec = SnapshotCodecKind::Parquet;
     let bound = CodecFacts::of(codec).sampled_bound();
-    assert!(ran(&ops, codec, &bound, &mut tally)
-        .expect("the stop is attributed")
-        .is_none());
-    assert_eq!(tally.count("REL8-4189"), 1, "{}", tally.report());
+    let (total, _) = checkpoint_calls(codec, &[Step::AppendA, Step::Checkpoint]);
+    let attributed_cut = (1..total).any(|after| {
+        let ops = [
+            Op::Plain(Step::AppendA),
+            Op::Plain(Step::Checkpoint),
+            Op::Killed(Step::Checkpoint, 8),
+            Op::Killed(Step::Checkpoint, after),
+            Op::Plain(Step::PowerCut),
+        ];
+        let mut tally = Attributions::default();
+        let stopped = ran(&ops, codec, &bound, &mut tally)
+            .expect("the stop is attributed")
+            .is_none();
+        stopped && tally.count("REL8-4190") == 1
+    });
+    assert!(
+        attributed_cut,
+        "a power cut after a listed Parquet kill must attribute to REL8-4190"
+    );
+}
+
+fn assert_codec_witness_clean(ops: &[Op], codec: SnapshotCodecKind) -> Ran {
+    let bound = CodecFacts::of(codec).sampled_bound();
+    let ran = ran(ops, codec, &bound, &mut Attributions::default())
+        .unwrap_or_else(|why| panic!("{codec:?}: {why}"))
+        .unwrap_or_else(|| panic!("{codec:?}: stopped unexpectedly"));
+    assert!(
+        ran.findings.is_empty(),
+        "{codec:?}: {:?}",
+        ran.findings.first().map(|f| &f.finding.detail)
+    );
+    ran
+}
+
+fn assert_witness_runs_clean(ops: &[Op], codecs: &[SnapshotCodecKind]) {
+    for &codec in codecs {
+        assert_codec_witness_clean(ops, codec);
+    }
+}
+
+#[test]
+fn killed_journal_clear_followed_by_checkpoint_recovers_cleanly() {
+    for codec in crate::driver::folder_codecs() {
+        let (total, rotation) = checkpoint_calls(codec, &[]);
+        assert!(
+            rotation + 1 < total,
+            "{codec:?}: checkpoint has post-pin calls"
+        );
+        for after in (rotation + 1)..total {
+            let ops = [
+                Op::Killed(Step::Checkpoint, after),
+                Op::Plain(Step::Checkpoint),
+            ];
+            let ran = assert_codec_witness_clean(&ops, codec);
+            assert!(
+                !ran.trail.kills.is_empty(),
+                "{codec:?} after={after}: checkpoint kill must fire"
+            );
+        }
+    }
+}
+
+#[test]
+fn retired_rel8_4189_witness_runs_cleanly_on_folder_codecs() {
+    for codec in crate::driver::folder_codecs() {
+        let (total, rotation) = checkpoint_calls(codec, &[Step::AppendA, Step::AppendB]);
+        assert!(
+            rotation + 1 < total,
+            "{codec:?}: checkpoint has post-pin calls"
+        );
+        for after in (rotation + 1)..total {
+            let ops = [
+                Op::Killed(Step::AppendA, 3),
+                Op::Plain(Step::AppendB),
+                Op::Killed(Step::Checkpoint, after),
+                Op::Plain(Step::PowerCut),
+            ];
+            let ran = assert_codec_witness_clean(&ops, codec);
+            assert!(
+                !ran.trail.kills.is_empty(),
+                "{codec:?} after={after}: checkpoint kill must fire"
+            );
+        }
+    }
 }
 
 /// A power cut that stops a run with no checkpoint kill in its epoch is no
@@ -584,8 +622,13 @@ fn a_kill_before_an_earlier_power_cut_is_not_the_cuts_epoch() {
         Step::PowerCut,
         Step::AppendA,
     ];
-    assert_eq!(after_the_kill(&steps, &[0]), None);
-    assert_eq!(after_the_kill(&steps[..2], &[0]), Some(&[][..]));
+    let kill = Kill {
+        step: 0,
+        op: 0,
+        fresh_store: false,
+    };
+    assert_eq!(after_the_kill(&steps, &[kill]), None);
+    assert_eq!(after_the_kill(&steps[..2], &[kill]), Some(&[][..]));
     assert_eq!(after_the_kill(&steps[3..], &[]), None);
 }
 
@@ -749,15 +792,13 @@ fn a_cut_stop_without_a_listed_cut_image_is_not_attributed() {
         let window = TraceWindow::new(&ran.run);
         let no_kill = Trail {
             steps: ran.trail.steps.clone(),
-            fired: Vec::new(),
-            fired_ops: Vec::new(),
-            fired_on_fresh_store: Vec::new(),
+            kills: Vec::new(),
         };
         assert!(
             attributed(&ops, &ran.run, &no_kill, &window, &scope).is_err(),
             "{after}: no kill in the epoch"
         );
-        if !ran.trail.fired.is_empty() && ran.findings.is_empty() {
+        if !ran.trail.kills.is_empty() && ran.findings.is_empty() {
             clean_kills += 1;
             assert!(
                 attributed(&ops, &ran.run, &ran.trail, &window, &scope).is_err(),
@@ -807,14 +848,7 @@ fn a_completed_rotate_relaxed_sync_run_judges_clean() {
         Op::Plain(Step::RotateRelaxed),
         Op::Plain(Step::Sync),
     ];
-    for codec in crate::driver::sampled_codecs() {
-        let findings = real_findings(&ops, codec);
-        assert!(
-            findings.is_empty(),
-            "{codec:?}: {:?}",
-            findings.first().map(|f| &f.finding.detail)
-        );
-    }
+    assert_witness_runs_clean(&ops, &crate::driver::sampled_codecs());
 }
 
 /// A barrier of a call that returned still counts, and the acknowledgement of

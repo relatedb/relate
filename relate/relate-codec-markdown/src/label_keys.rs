@@ -407,24 +407,22 @@ pub(super) struct LabelKeyPlan {
     claims: ClaimTable<i64>,
 }
 
+pub(super) fn fold_representatives<K: AsRef<str>, V: AsRef<str>>(
+    entries: impl IntoIterator<Item = (K, V)>,
+) -> BTreeMap<String, String> {
+    let mut folded = BTreeMap::new();
+    for (label, value) in entries {
+        folded
+            .entry(md::fold_case(label.as_ref()))
+            .or_insert_with(|| value.as_ref().to_owned());
+    }
+    folded
+}
+
 impl LabelKeyPlan {
     pub(super) fn of(learned: &LearnedSchema) -> Self {
-        // The learned keys are keyed by the primary labels nodes carry,
-        // so the fold view is a pure re-keying; two fold-equal
-        // spellings of one label keep the first in sorted order —
-        // first-wins through the entry API, never a bare collect's
-        // silent last-wins — so one key serves the namespace,
-        // deterministic whatever the sidecar recorded, and reachable
-        // only through a drifted sidecar holding two fold-equal
-        // labels.
-        let mut keyed = BTreeMap::new();
-        for (label, key) in &learned.keys {
-            keyed
-                .entry(md::fold_case(label))
-                .or_insert_with(|| key.clone());
-        }
         Self {
-            keyed,
+            keyed: fold_representatives(&learned.keys),
             claims: BTreeMap::new(),
         }
     }

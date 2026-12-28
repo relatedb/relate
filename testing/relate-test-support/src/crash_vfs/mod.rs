@@ -108,7 +108,7 @@ pub enum Persistence {
 }
 
 /// Which directory syncs make a cross-directory rename durable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RenameDurability {
     /// Durable once both the source and the target directory have been
     /// synced after the rename (POSIX gives no weaker guarantee). A
@@ -133,7 +133,7 @@ impl RenameDurability {
 
 /// Whether syncing a file also makes that file's own new directory entry
 /// durable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EntryDurability {
     /// A file sync persists the file's own new entry (true in practice on
     /// ext4 and APFS).
@@ -144,7 +144,7 @@ pub enum EntryDurability {
 
 /// The trusted-base choice a crash image depends on. The default is
 /// pessimistic: see [`CrashPolicy::pessimistic`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CrashPolicy {
     /// What a file sync makes durable of its own new entry. Enumerations run
     /// both values.

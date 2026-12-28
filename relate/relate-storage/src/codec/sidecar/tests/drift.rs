@@ -46,7 +46,7 @@ fn drift_summary_bounds_paths_and_formats_overflow() {
     assert_eq!(drift.deleted.paths.len(), DRIFT_PATH_CAP);
     assert_eq!(drift.deleted.more, 2);
     assert_eq!(
-        log.read_opens.len(),
+        log.read_opens().len(),
         DRIFT_PATH_CAP,
         "CRC fallback stops after reaching path cap"
     );

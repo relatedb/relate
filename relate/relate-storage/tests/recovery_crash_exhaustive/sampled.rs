@@ -12,24 +12,20 @@
 //! nightly job sets it per run), no clock is read, and the store is memory-backed.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed, TestError, TestRunner};
 use relate_storage::SnapshotCodecKind;
-use relate_test_support::crash_vfs::{
-    crash_image, crash_points, Persistence, PersistenceBound, VfsEvent,
-};
-use serde_json::Value as Json;
+use relate_test_support::crash_vfs::{crash_points, Persistence, PersistenceBound, VfsEvent};
 
 use crate::driver::{check_last_step, Located, Scope, Sweep, TraceWindow};
 use crate::facts::CodecFacts;
-use crate::oracle::{open_image, Depth, Disk, Seen};
+use crate::oracle::{Depth, Disk, Seen};
 use crate::sampled_defects::{
-    after_the_kill, listed, Attributions, Judged, Match, Root, SampledFailure, StateSource,
+    after_the_kill, listed, Attributions, Judged, Kill, Match, Root, SampledFailure,
     SAMPLED_FAILURES,
 };
-use crate::sut::{codec_state, ImageStop, Run, Step, Stop, CUT_ALPHABET, CUT_POLICY};
+use crate::sut::{ImageStop, Run, Step, Stop, CUT_ALPHABET, CUT_POLICY};
 
 #[path = "sampled_canaries.rs"]
 mod canaries;
@@ -121,33 +117,22 @@ struct Ran {
     findings: Vec<Located>,
 }
 
-/// The sequence a sampled run took: its steps, the step index of every
-/// checkpoint a kill interrupted past its pin (its restart is the next step)
-/// and the op each came from.
 struct Trail {
     steps: Vec<Step>,
-    fired: Vec<usize>,
-    fired_ops: Vec<usize>,
-    /// Per fired checkpoint: the store had published no manifest yet when it
-    /// began (the kill interrupted the store's first publication).
-    fired_on_fresh_store: Vec<bool>,
+    kills: Vec<Kill>,
 }
 
 impl Trail {
-    /// The judging context of a finding of this sequence.
     fn judged<'a>(
         &'a self,
         codec: SnapshotCodecKind,
         roots: Option<&'a [&'static str]>,
-        states: &'a dyn StateSource,
     ) -> Judged<'a> {
         Judged {
             codec,
             steps: &self.steps,
-            fired: &self.fired,
+            kills: &self.kills,
             roots,
-            fresh: &self.fired_on_fresh_store,
-            states,
         }
     }
 }
@@ -164,9 +149,7 @@ fn ran(
 ) -> Result<Option<Ran>, String> {
     let mut run = Run::on_memory(codec);
     let mut steps = Vec::new();
-    let mut fired = Vec::new();
-    let mut fired_ops = Vec::new();
-    let mut fired_on_fresh_store = Vec::new();
+    let mut kills = Vec::new();
     let mut window = TraceWindow::new(&run);
     let mut before = window.clone();
     for (op_index, op) in ops.iter().enumerate() {
@@ -177,13 +160,13 @@ fn ran(
         match *op {
             Op::Plain(step) => run.apply(step),
             Op::Killed(step, after) => {
-                // A kill that interrupts the step restarts the process: the
-                // sequence holds that restart (it adopts the segment).
                 if run.apply_killed(step, after) {
                     if step == Step::Checkpoint && passed_the_pin(&run, start) {
-                        fired.push(steps.len() - 1);
-                        fired_ops.push(op_index);
-                        fired_on_fresh_store.push(fresh);
+                        kills.push(Kill {
+                            step: steps.len() - 1,
+                            op: op_index,
+                            fresh_store: fresh,
+                        });
                     }
                     steps.push(Step::Restart);
                 }
@@ -211,13 +194,10 @@ fn ran(
         let cut = steps.len() - 1;
         let trail = Trail {
             steps: steps[..cut].to_vec(),
-            fired,
-            fired_ops,
-            fired_on_fresh_store,
+            kills,
         };
         return match stop {
             Stop::StalePin => Ok(None),
-            // A cut whose image is itself a listed defect's finding.
             Stop::Cut(ImageStop::RecoveredElsewhere | ImageStop::OpenFailed) => {
                 match attributed(ops, &run, &trail, &before, &scope) {
                     Ok(ticket) => {
@@ -233,70 +213,11 @@ fn ran(
     let findings = check_last_step(&run, &steps, &window, &scope, &mut Seen::default());
     Ok(Some(Ran {
         run,
-        trail: Trail {
-            steps,
-            fired,
-            fired_ops,
-            fired_on_fresh_store,
-        },
+        trail: Trail { steps, kills },
         findings,
     }))
 }
 
-/// The recovered and the expected state of a state-mismatch finding of
-/// `run`, rebuilt in full: the finding's own text cuts both at 220 characters,
-/// too short to tell which nodes are missing. Each image is opened once.
-struct States<'a> {
-    run: &'a Run,
-    codec: SnapshotCodecKind,
-    memo: RefCell<HashMap<String, Option<(Json, Json)>>>,
-}
-
-impl<'a> States<'a> {
-    fn new(run: &'a Run, codec: SnapshotCodecKind) -> Self {
-        Self {
-            run,
-            codec,
-            memo: RefCell::default(),
-        }
-    }
-}
-
-impl StateSource for States<'_> {
-    fn of(&self, located: &Located) -> Option<(Json, Json)> {
-        let finding = &located.finding;
-        let key = format!(
-            "{} {:?} {:?}",
-            finding.at, finding.persistence, finding.policy
-        );
-        self.memo
-            .borrow_mut()
-            .entry(key)
-            .or_insert_with(|| {
-                let prefix = finding
-                    .detail
-                    .strip_prefix("recovered state is not prefix ")?
-                    .split_once(':')?
-                    .0
-                    .parse()
-                    .ok()?;
-                let trace = self.run.vfs.trace();
-                let image =
-                    crash_image(&trace, finding.at, &finding.persistence, &finding.policy).ok()?;
-                let (graph, _) = open_image(&image, self.codec).ok()?;
-                Some((
-                    codec_state(self.codec, &graph),
-                    codec_state(self.codec, &self.run.model.prefix_graph(prefix)),
-                ))
-            })
-            .clone()
-    }
-}
-
-/// The tickets whose defect a killed checkpoint of the epoch the sequence
-/// ends in shows on its own: each such kill is re-run as the shorter sequence
-/// that ends at it, and what its restart shows is judged as a finding of that
-/// kill with nothing after it.
 fn roots(
     ops: &[Op],
     trail: &Trail,
@@ -305,16 +226,15 @@ fn roots(
 ) -> Vec<&'static str> {
     let epoch = trail.steps.iter().rposition(|step| *step == Step::PowerCut);
     let mut tickets = Vec::new();
-    for (kill, op) in trail.fired.iter().zip(&trail.fired_ops) {
-        if epoch.is_some_and(|cut| *kill < cut) {
+    for kill in &trail.kills {
+        if epoch.is_some_and(|cut| kill.step < cut) {
             continue;
         }
-        let Ok(Some(shorter)) = ran(&ops[..=*op], codec, bound, &mut Attributions::default())
+        let Ok(Some(shorter)) = ran(&ops[..=kill.op], codec, bound, &mut Attributions::default())
         else {
             continue;
         };
-        let states = States::new(&shorter.run, codec);
-        let judged = shorter.trail.judged(codec, None, &states);
+        let judged = shorter.trail.judged(codec, None);
         tickets.extend(
             shorter
                 .findings
@@ -328,14 +248,6 @@ fn roots(
     tickets
 }
 
-/// The ticket a power-cut stop belongs to. The stopped run still holds the
-/// epoch it stopped in, so the image the cut took is judged as the
-/// last-step check of the step before it judges it: a checkpoint kill must
-/// have fired in that epoch, every finding of the step must be a listed shape
-/// (the check `judge` makes), and one of them must be the cut image itself
-/// (the power-loss image at the end of the trace, under the cut's policy).
-/// The ticket is that finding's entry. `before` is the trace window of the
-/// step before the cut.
 fn attributed(
     ops: &[Op],
     run: &Run,
@@ -343,12 +255,9 @@ fn attributed(
     before: &TraceWindow,
     scope: &Scope<'_>,
 ) -> Result<&'static str, String> {
-    if after_the_kill(&before_cut.steps, &before_cut.fired).is_none() {
+    if after_the_kill(&before_cut.steps, &before_cut.kills).is_none() {
         return Err("no checkpoint kill fired in the cut's epoch".to_string());
     }
-    // The image a cut takes is the epoch's last crash point, whichever step
-    // wrote last (a restart that wrote nothing leaves the point to the step
-    // before it).
     let trace = run.vfs.trace();
     let last = crash_points(&trace)
         .last()
@@ -361,8 +270,7 @@ fn attributed(
         &mut Seen::default(),
     );
     let roots = roots(ops, before_cut, scope.codec, scope.sweep.bound);
-    let states = States::new(run, scope.codec);
-    let judged = before_cut.judged(scope.codec, Some(&roots), &states);
+    let judged = before_cut.judged(scope.codec, Some(&roots));
     if let Some(unlisted) = found.iter().find(|l| listed(&judged, l).is_none()) {
         return Err(format!(
             "an unlisted finding on the step before the cut: {}",
@@ -381,18 +289,10 @@ fn attributed(
         .ok_or_else(|| "the cut image itself shows no listed finding".to_string())
 }
 
-/// Whether every step of `ops` is checked: `Ok(())` when each finding is a
-/// listed sampled defect, `Err` carrying the first that is not (with the
-/// remediation, ADR-0966).
 fn check(ops: &[Op], codec: SnapshotCodecKind, tally: &mut Attributions) -> Result<(), String> {
     judge(ops, codec, tally, None)
 }
 
-/// [`check`], with `injected` judged beside what the run itself found: the
-/// one path the proptest takes, so a test that crafts a finding exercises
-/// exactly the judging a sampled run gets. A run that stops (an allowed stop
-/// or an attributed cut) has no last step to judge, so an injection there is
-/// an error, never dropped.
 fn judge(
     ops: &[Op],
     codec: SnapshotCodecKind,
@@ -411,8 +311,7 @@ fn judge(
         return Ok(());
     }
     let roots = roots(ops, &ran.trail, codec, &bound);
-    let states = States::new(&ran.run, codec);
-    let judged = ran.trail.judged(codec, Some(&roots), &states);
+    let judged = ran.trail.judged(codec, Some(&roots));
     match findings
         .into_iter()
         .find(|located| listed(&judged, located).is_none())
@@ -422,8 +321,6 @@ fn judge(
     }
 }
 
-/// Whether `witness` shows `entry` with the alternative `wanted` of a
-/// finding's match (the test of one alternative at a time).
 fn witness_shows(
     entry: &SampledFailure,
     witness: &[Op],
@@ -436,8 +333,7 @@ fn witness_shows(
         return false;
     };
     let roots = roots(witness, &ran.trail, entry.codec, &bound);
-    let states = States::new(&ran.run, entry.codec);
-    let judged = ran.trail.judged(entry.codec, Some(&roots), &states);
+    let judged = ran.trail.judged(entry.codec, Some(&roots));
     ran.findings.iter().any(|located| {
         entry
             .matches(&judged, located)
@@ -529,38 +425,40 @@ fn the_stale_entry_message_ends_with_the_remediation() {
 /// (`Depth::Fixpoint`) — must recover cleanly.
 #[test]
 fn markdown_vault_checkpoint_crash_witnesses_recover_cleanly() {
-    crate::driver::assert_witnesses_clean(
-        &[
-            &[Step::Checkpoint, Step::Checkpoint],
-            &[Step::Checkpoint, Step::AppendA, Step::Checkpoint],
-            &[Step::Checkpoint, Step::AppendB, Step::Checkpoint],
+    for codec in crate::driver::folder_codecs() {
+        crate::driver::assert_witnesses_clean(
             &[
-                Step::AppendA,
-                Step::Checkpoint,
-                Step::AppendA,
-                Step::Checkpoint,
+                &[Step::Checkpoint, Step::Checkpoint],
+                &[Step::Checkpoint, Step::AppendA, Step::Checkpoint],
+                &[Step::Checkpoint, Step::AppendB, Step::Checkpoint],
+                &[
+                    Step::AppendA,
+                    Step::Checkpoint,
+                    Step::AppendA,
+                    Step::Checkpoint,
+                ],
+                &[Step::AppendA, Step::RotateRelaxed, Step::Checkpoint],
+                &[
+                    Step::AppendA,
+                    Step::RotateRelaxed,
+                    Step::AppendA,
+                    Step::Checkpoint,
+                ],
+                &[
+                    Step::Checkpoint,
+                    Step::AppendA,
+                    Step::RotateRelaxed,
+                    Step::Checkpoint,
+                ],
             ],
-            &[Step::AppendA, Step::RotateRelaxed, Step::Checkpoint],
-            &[
-                Step::AppendA,
-                Step::RotateRelaxed,
-                Step::AppendA,
-                Step::Checkpoint,
-            ],
-            &[
-                Step::Checkpoint,
-                Step::AppendA,
-                Step::RotateRelaxed,
-                Step::Checkpoint,
-            ],
-        ],
-        SnapshotCodecKind::Markdown,
-        Sweep {
-            disk: Disk::Memory,
-            bound: &PersistenceBound::default(),
-            depth: Depth::Fixpoint,
-        },
-    );
+            codec,
+            Sweep {
+                disk: Disk::Memory,
+                bound: &PersistenceBound::default(),
+                depth: Depth::Fixpoint,
+            },
+        );
+    }
 }
 
 /// INV-DUR-1 and INV-DUR-3 over sequences of up to 10 transitions with kills

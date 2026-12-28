@@ -236,22 +236,16 @@ fn record_intent_lsn(model: &mut crate::sut::Model, bytes: Vec<u8>, intent: u64)
     model.manifests.push((anchor, bytes, intent));
 }
 
-/// The vault run killed in a checkpoint after one append, at the first budget
-/// whose recovery open rolls the journal back (the anchor it leaves names a
-/// checkpoint older than the intent), recorded through `record`; `None` when
-/// no budget of the checkpoint rolls back.
 pub(super) fn killed_where_the_open_rolls_back(
+    codec: SnapshotCodecKind,
     record: fn(&mut crate::sut::Model, Vec<u8>, u64),
 ) -> Option<(Run, u64)> {
-    let codec = SnapshotCodecKind::Markdown;
     let (total, _) = checkpoint_calls(codec, &[Step::AppendA]);
     (0..total).find_map(|after| {
         let mut run = Run::on_memory(codec);
         run.apply(Step::AppendA);
         let recorded = run.model.manifests.len();
         assert!(run.apply_killed_recording(Step::Checkpoint, after, record));
-        // The intent the kill left: the partial publication recorded it as a
-        // manifest of the pin just before the open's own anchor.
         let (_, _, intent) = run
             .model
             .manifests
@@ -264,56 +258,60 @@ pub(super) fn killed_where_the_open_rolls_back(
     })
 }
 
-/// A real recovery open that rolls the journal back leaves the previous
-/// manifest, and the model files it under the previous checkpoint's LSN, not
-/// the intent's. Driven through `apply_killed` on a real killed checkpoint.
 #[test]
 fn an_open_that_rolled_back_records_the_old_checkpoint_lsn() {
-    let (run, intent) = killed_where_the_open_rolls_back(record_own_lsn)
-        .expect("some kill budget of the vault's checkpoint rolls the journal back");
-    let (_, bytes, recorded) = run.model.manifests.last().expect("the open's anchor");
-    assert!(*recorded < intent, "recorded {recorded}, intent {intent}");
-    assert_eq!(crate::sut::manifest_lsn(bytes), Some(*recorded));
-    assert!(every_manifest_names_its_own_lsn(&run.model));
+    for codec in crate::driver::folder_codecs() {
+        let (run, intent) = killed_where_the_open_rolls_back(codec, record_own_lsn)
+            .unwrap_or_else(|| panic!("{codec:?}: some kill budget rolls the journal back"));
+        let (_, bytes, recorded) = run.model.manifests.last().expect("the open's anchor");
+        assert!(
+            *recorded < intent,
+            "{codec:?}: recorded {recorded}, intent {intent}"
+        );
+        assert_eq!(crate::sut::manifest_lsn(bytes), Some(*recorded));
+        assert!(every_manifest_names_its_own_lsn(&run.model));
+    }
 }
 
-/// Mutation proof: a recorder that files the anchor under the intent's LSN
-/// leaves a manifest recorded under a checkpoint its bytes do not name on a
-/// real rolled-back image, which the check above refuses.
 #[test]
 fn canary_recording_a_rolled_back_anchor_under_the_intent_lsn_is_red() {
-    let (run, intent) = killed_where_the_open_rolls_back(record_intent_lsn)
-        .expect("the same kill budget rolls back under the mutant");
-    let (_, bytes, recorded) = run.model.manifests.last().expect("the open's anchor");
-    assert_eq!(*recorded, intent);
-    assert_ne!(crate::sut::manifest_lsn(bytes), Some(intent));
-    assert!(
-        !every_manifest_names_its_own_lsn(&run.model),
-        "the mutant's recording is caught"
-    );
+    for codec in crate::driver::folder_codecs() {
+        let (run, intent) = killed_where_the_open_rolls_back(codec, record_intent_lsn)
+            .unwrap_or_else(|| {
+                panic!("{codec:?}: the same kill budget rolls back under the mutant")
+            });
+        let (_, bytes, recorded) = run.model.manifests.last().expect("the open's anchor");
+        assert_eq!(*recorded, intent);
+        assert_ne!(crate::sut::manifest_lsn(bytes), Some(intent));
+        assert!(
+            !every_manifest_names_its_own_lsn(&run.model),
+            "{codec:?}: the mutant's recording is caught"
+        );
+    }
 }
 
-/// Every kill budget of the vault's checkpoint runs clean through the tier's
-/// own checks, the invariant that each recorded manifest is filed under the LSN
-/// its bytes name included: a recorder that files the rolled-back anchor under
-/// the intent's LSN is red here, in `ran`, not only in a canary.
 #[test]
 fn every_kill_budget_of_the_vaults_checkpoint_is_judged_through_the_tier() {
-    let codec = SnapshotCodecKind::Markdown;
-    let (total, _) = checkpoint_calls(codec, &[Step::AppendA]);
-    for after in 0..total {
-        let ops = [
-            Op::Plain(Step::AppendA),
-            Op::Killed(Step::Checkpoint, after),
-        ];
-        // The unlisted findings of a budget are the listed defect's; the
-        // manifest invariant is `ran`'s own error.
-        let bound = CodecFacts::of(codec).sampled_bound();
-        super::ran(&ops, codec, &bound, &mut Attributions::default())
-            .unwrap_or_else(|why| panic!("{after}: {why}"));
+    for codec in crate::driver::folder_codecs() {
+        let (total, _) = checkpoint_calls(codec, &[Step::AppendA]);
+        for after in 0..total {
+            let ops = [
+                Op::Plain(Step::AppendA),
+                Op::Killed(Step::Checkpoint, after),
+            ];
+            let bound = CodecFacts::of(codec).sampled_bound();
+            let ran = super::ran(&ops, codec, &bound, &mut Attributions::default())
+                .unwrap_or_else(|why| panic!("{codec:?} {after}: {why}"))
+                .unwrap_or_else(|| panic!("{codec:?} {after}: stopped"));
+            assert!(
+                ran.findings.is_empty(),
+                "{codec:?} {after}: {:?}",
+                ran.findings.first().map(|f| &f.finding.detail)
+            );
+        }
+        assert!(
+            killed_where_the_open_rolls_back(codec, record_own_lsn).is_some(),
+            "{codec:?}: some budget of the sweep rolls the journal back"
+        );
     }
-    assert!(
-        killed_where_the_open_rolls_back(record_own_lsn).is_some(),
-        "some budget of the sweep rolls the journal back"
-    );
 }

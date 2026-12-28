@@ -9,15 +9,81 @@ use crate::codec::SnapshotCodecKind;
 use crate::vfs::NativeVfs;
 use crate::StoreTarget;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SpyEvent {
+    ReadOpen(String),
+    Metadata(String),
+    ListDir(String),
+    SyncAll(String),
+    Barrier(String),
+    Rename { from: String, to: String },
+    RemoveBatch(Vec<String>),
+    RemoveDirAll(String),
+    SyncDir(String),
+}
+
 #[derive(Default)]
 pub(super) struct SpyLog {
-    pub(super) read_opens: Vec<String>,
-    pub(super) metadata: Vec<String>,
-    pub(super) list_dirs: Vec<String>,
-    pub(super) sync_alls: Vec<String>,
-    pub(super) barriers: Vec<String>,
-    pub(super) renames: Vec<(String, String)>,
-    pub(super) remove_batches: Vec<Vec<String>>,
+    pub(super) events: Vec<SpyEvent>,
+}
+
+impl SpyLog {
+    fn record(log: &Mutex<Self>, event: SpyEvent) {
+        log.lock().unwrap().events.push(event);
+    }
+
+    pub(super) fn of<'a, T>(&'a self, f: impl FnMut(&'a SpyEvent) -> Option<T>) -> Vec<T> {
+        self.events.iter().filter_map(f).collect()
+    }
+
+    pub(super) fn read_opens(&self) -> Vec<&str> {
+        self.of(|e| match e {
+            SpyEvent::ReadOpen(path) => Some(path.as_str()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn metadata(&self) -> Vec<&str> {
+        self.of(|e| match e {
+            SpyEvent::Metadata(path) => Some(path.as_str()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn list_dirs(&self) -> Vec<&str> {
+        self.of(|e| match e {
+            SpyEvent::ListDir(path) => Some(path.as_str()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn sync_alls(&self) -> Vec<&str> {
+        self.of(|e| match e {
+            SpyEvent::SyncAll(path) => Some(path.as_str()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn barriers(&self) -> Vec<&str> {
+        self.of(|e| match e {
+            SpyEvent::Barrier(path) => Some(path.as_str()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn renames(&self) -> Vec<(&str, &str)> {
+        self.of(|e| match e {
+            SpyEvent::Rename { from, to } => Some((from.as_str(), to.as_str())),
+            _ => None,
+        })
+    }
+
+    pub(super) fn remove_batches(&self) -> Vec<&[String]> {
+        self.of(|e| match e {
+            SpyEvent::RemoveBatch(paths) => Some(paths.as_slice()),
+            _ => None,
+        })
+    }
 }
 
 pub(super) struct SpyVfs {
@@ -55,12 +121,14 @@ impl crate::VfsFile for SpyFile {
         self.inner.seek(pos)
     }
     fn sync_all(&mut self) -> relate_core::Result<()> {
-        self.log.lock().unwrap().sync_alls.push(self.path.clone());
-        self.inner.sync_all()
+        self.inner.sync_all()?;
+        SpyLog::record(&self.log, SpyEvent::SyncAll(self.path.clone()));
+        Ok(())
     }
     fn durability_barrier(&mut self) -> relate_core::Result<()> {
-        self.log.lock().unwrap().barriers.push(self.path.clone());
-        self.inner.durability_barrier()
+        self.inner.durability_barrier()?;
+        SpyLog::record(&self.log, SpyEvent::Barrier(self.path.clone()));
+        Ok(())
     }
     fn set_len(&mut self, len: u64) -> relate_core::Result<()> {
         self.inner.set_len(len)
@@ -81,27 +149,30 @@ impl crate::Vfs for SpyVfs {
         self.inner.create_dir_all_for_atomic(path)
     }
     fn list_dir(&self, path: &str) -> relate_core::Result<Vec<String>> {
-        self.log.lock().unwrap().list_dirs.push(path.to_string());
-        self.inner.list_dir(path)
+        let entries = self.inner.list_dir(path)?;
+        SpyLog::record(&self.log, SpyEvent::ListDir(path.to_string()));
+        Ok(entries)
     }
     fn exists(&self, path: &str) -> relate_core::Result<bool> {
         self.inner.exists(path)
     }
     fn metadata(&self, path: &str) -> relate_core::Result<crate::VfsMeta> {
-        self.log.lock().unwrap().metadata.push(path.to_string());
-        self.inner.metadata(path)
+        let meta = self.inner.metadata(path)?;
+        SpyLog::record(&self.log, SpyEvent::Metadata(path.to_string()));
+        Ok(meta)
     }
     fn open(
         &self,
         path: &str,
         opts: crate::VfsOpen,
     ) -> relate_core::Result<Box<dyn crate::VfsFile>> {
+        let inner = self.inner.open(path, opts)?;
         if opts.reads_only() {
-            self.log.lock().unwrap().read_opens.push(path.to_string());
+            SpyLog::record(&self.log, SpyEvent::ReadOpen(path.to_string()));
         }
         Ok(Box::new(SpyFile {
             path: path.to_string(),
-            inner: self.inner.open(path, opts)?,
+            inner,
             log: Arc::clone(&self.log),
         }))
     }
@@ -118,22 +189,30 @@ impl crate::Vfs for SpyVfs {
         self.inner.remove_file(path)
     }
     fn remove_files(&self, paths: &[String]) -> relate_core::Result<()> {
-        self.log.lock().unwrap().remove_batches.push(paths.to_vec());
-        self.inner.remove_files(paths)
+        self.inner.remove_files(paths)?;
+        SpyLog::record(&self.log, SpyEvent::RemoveBatch(paths.to_vec()));
+        Ok(())
     }
     fn remove_dir_all(&self, path: &str) -> relate_core::Result<()> {
-        self.inner.remove_dir_all(path)
+        self.inner.remove_dir_all(path)?;
+        SpyLog::record(&self.log, SpyEvent::RemoveDirAll(path.to_string()));
+        Ok(())
     }
     fn rename(&self, from: &str, to: &str) -> relate_core::Result<()> {
-        self.log
-            .lock()
-            .unwrap()
-            .renames
-            .push((from.to_string(), to.to_string()));
-        self.inner.rename(from, to)
+        self.inner.rename(from, to)?;
+        SpyLog::record(
+            &self.log,
+            SpyEvent::Rename {
+                from: from.to_string(),
+                to: to.to_string(),
+            },
+        );
+        Ok(())
     }
     fn sync_dir(&self, path: &str) -> relate_core::Result<()> {
-        self.inner.sync_dir(path)
+        self.inner.sync_dir(path)?;
+        SpyLog::record(&self.log, SpyEvent::SyncDir(path.to_string()));
+        Ok(())
     }
 }
 

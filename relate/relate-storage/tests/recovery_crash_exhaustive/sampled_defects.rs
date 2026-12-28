@@ -6,20 +6,16 @@
 //! followed it, each alternative with the witness that reproduces it, so a
 //! signature never carries a shape nobody observed and the list only shrinks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use relate_storage::SnapshotCodecKind;
 use relate_test_support::crash_vfs::Persistence;
-use serde_json::Value as Json;
 
 use crate::driver::Located;
 use crate::oracle::Kind;
 use crate::sampled::Op;
 use crate::sut::Step;
 
-/// The persistence classes a listed defect was observed under; every other
-/// kind (a kill, a tear, a zero fill) is outside the signature until a
-/// witness reproduces it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Loss {
     PowerLoss,
@@ -39,57 +35,13 @@ impl Loss {
     }
 }
 
-/// The exact text of a finding, by shape: what the recovered state or the
-/// failing open says, never a bare finding kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Text {
-    /// The recovered state is not the prefix: no node was recovered where the
-    /// expected state holds nodes (`got ... "nodes":[]`).
-    NodesLost,
-    /// The recovered state is not the prefix: a node of the expected state is
-    /// missing from the recovered one, which still holds others (the first id
-    /// where the two node lists differ is the expected's).
-    SomeNodesLost,
-    /// The vault refuses its store: files deleted beneath pending WAL writes.
-    ChangedOnDisk,
-    /// Parquet's open names a missing node part (`nodes/<lsn>-<bytes>-<hash>.parquet`).
     MissingNodesPart,
-    /// Parquet's open names a missing relationship part.
     MissingRelationshipsPart,
-    /// Parquet's open finds checkpoint parts and no manifest.
     ManifestMissing,
 }
 
-/// How a recovered state differs from the expected one when the difference is
-/// a pure loss: every recovered node and relationship is an expected one, the
-/// counters and the commit timestamp are the expected ones, and nodes are
-/// missing (all of them, or some).
-fn lost_nodes(recovered: &Json, expected: &Json) -> Option<Text> {
-    let list = |state: &'_ Json, key: &str| state[key].as_array().cloned();
-    let (got_nodes, want_nodes) = (list(recovered, "nodes")?, list(expected, "nodes")?);
-    let (got_rels, want_rels) = (list(recovered, "rels")?, list(expected, "rels")?);
-    let rest = |state: &Json| {
-        let mut state = state.clone();
-        state["nodes"] = Json::Null;
-        state["rels"] = Json::Null;
-        state
-    };
-    let subset = |part: &[Json], whole: &[Json]| part.iter().all(|item| whole.contains(item));
-    if rest(recovered) != rest(expected)
-        || !subset(&got_nodes, &want_nodes)
-        || !subset(&got_rels, &want_rels)
-        || got_nodes.len() >= want_nodes.len()
-    {
-        return None;
-    }
-    Some(if got_nodes.is_empty() {
-        Text::NodesLost
-    } else {
-        Text::SomeNodesLost
-    })
-}
-
-/// `name` is `<dir>/<lsn>-<bytes>-<32 hex digits>.parquet`, the whole text.
 fn is_part(text: &str, dir: &str) -> bool {
     let Some(name) = text
         .strip_prefix("open failed: storage error: missing ")
@@ -110,22 +62,34 @@ fn is_part(text: &str, dir: &str) -> bool {
         && fields.next().is_none()
 }
 
+pub(crate) const SAMPLE_PART_HASH: &str = "0123456789abcdef0123456789abcdef";
+
 impl Text {
-    /// Whether the finding says this. `states` is the recovered and the
-    /// expected state of a state mismatch, rebuilt in full (the finding's own
-    /// text cuts both).
-    pub(crate) fn shown_by(self, detail: &str, states: Option<&(Json, Json)>) -> bool {
+    pub(crate) fn shown_by(self, detail: &str) -> bool {
         match self {
-            Text::NodesLost | Text::SomeNodesLost => {
-                detail.starts_with("recovered state is not prefix ")
-                    && states.is_some_and(|(got, expected)| lost_nodes(got, expected) == Some(self))
-            }
-            Text::ChangedOnDisk => detail.contains(
-                "the markdown vault changed on disk while uncheckpointed writes were pending (deleted: ",
-            ),
             Text::MissingNodesPart => is_part(detail, "nodes/"),
             Text::MissingRelationshipsPart => is_part(detail, "relationships/"),
-            Text::ManifestMissing => detail.contains("manifest.json is missing but snapshot object"),
+            Text::ManifestMissing => {
+                detail.contains("manifest.json is missing but snapshot object")
+            }
+        }
+    }
+
+    pub(crate) fn sample_detail(self) -> String {
+        match self {
+            Text::MissingNodesPart => {
+                format!(
+                    "open failed: storage error: missing nodes/5-100-{SAMPLE_PART_HASH}.parquet"
+                )
+            }
+            Text::MissingRelationshipsPart => {
+                format!(
+                    "open failed: storage error: missing relationships/5-100-{SAMPLE_PART_HASH}.parquet"
+                )
+            }
+            Text::ManifestMissing => {
+                "manifest.json is missing but snapshot object nodes/x exists".into()
+            }
         }
     }
 }
@@ -185,64 +149,41 @@ pub struct SampledFailure {
     pub later: &'static [Alt<Step>],
 }
 
-/// Where the full recovered and expected state of a finding come from.
-pub trait StateSource {
-    fn of(&self, located: &Located) -> Option<(Json, Json)>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kill {
+    pub step: usize,
+    pub op: usize,
+    pub fresh_store: bool,
 }
 
-/// What a finding is judged against: the sequence, the step indices of the
-/// checkpoints a kill interrupted, and the tickets whose defect a killed
-/// checkpoint of the epoch shows on its own (`None` when judging that very
-/// kill, whose finding has nothing after it).
 pub struct Judged<'a> {
-    /// The codec of the run the finding is of.
     pub codec: SnapshotCodecKind,
     pub steps: &'a [Step],
-    pub fired: &'a [usize],
+    pub kills: &'a [Kill],
     pub roots: Option<&'a [&'static str]>,
-    /// Per killed checkpoint that fired: the store had published no manifest
-    /// yet when it began (it interrupted the first publication).
-    pub fresh: &'a [bool],
-    /// The recovered and the expected state of a state-mismatch finding, from
-    /// the run that produced it.
-    pub states: &'a dyn StateSource,
 }
 
-/// The steps after the restart of the last killed checkpoint that fired, when
-/// no power cut came since: the kill's epoch. `fired` holds the step index of
-/// each killed checkpoint that fired (its restart is the next step).
-pub fn after_the_kill<'a>(steps: &'a [Step], fired: &[usize]) -> Option<&'a [Step]> {
-    let kill = *fired.last()?;
+pub fn after_the_kill<'a>(steps: &'a [Step], kills: &[Kill]) -> Option<&'a [Step]> {
+    let kill = kills.last()?.step;
     let after = steps.get(kill + 2..)?;
     (!steps[kill..].contains(&Step::PowerCut)).then_some(after)
 }
 
-/// The steps after the restart of the epoch's first killed checkpoint that
-/// interrupted the store's first publication, and where that kill sits among
-/// the epoch's killed checkpoints; `None` when there is none. `fired` holds the
-/// step index of each killed checkpoint that fired and `fresh` whether it
-/// interrupted the first publication.
-pub fn after_the_fresh_kill<'a>(
-    steps: &'a [Step],
-    fired: &[usize],
-    fresh: &[bool],
-) -> Option<(&'a [Step], Fresh)> {
+pub fn after_the_fresh_kill<'a>(steps: &'a [Step], kills: &[Kill]) -> Option<(&'a [Step], Fresh)> {
     let epoch = steps
         .iter()
         .rposition(|step| *step == Step::PowerCut)
         .map_or(0, |cut| cut + 1);
-    let (index, kill) = fired
+    let (index, kill) = kills
         .iter()
-        .zip(fresh)
         .enumerate()
-        .find(|(_, (kill, fresh))| **fresh && **kill >= epoch)
-        .map(|(index, (kill, _))| (index, *kill))?;
-    let order = if index + 1 == fired.len() {
+        .find(|(_, kill)| kill.fresh_store && kill.step >= epoch)?;
+    let order = if index + 1 == kills.len() {
         Fresh::Last
     } else {
         Fresh::Earlier
     };
-    Some((steps.get(kill + 2..)?, order))
+    Some((steps.get(kill.step + 2..)?, order))
 }
 
 /// Which alternatives of `entry` a finding shows, when it shows the entry.
@@ -258,21 +199,17 @@ impl SampledFailure {
     /// How `located` matches this entry, if it does.
     pub fn matches<'a>(&self, judged: &Judged<'a>, located: &Located) -> Option<Match<'a>> {
         let finding = &located.finding;
-        if judged.codec != self.codec || !finding.kinds.iter().eq(self.kinds) {
+        let expected_kinds: BTreeSet<Kind> = self.kinds.iter().copied().collect();
+        if judged.codec != self.codec || finding.kinds != expected_kinds {
             return None;
         }
         let loss = Loss::of(&finding.persistence)?;
-        let after = after_the_kill(judged.steps, judged.fired)?;
-        let states = if self.kinds.contains(&Kind::StateMismatch) {
-            judged.states.of(located)
-        } else {
-            None
-        };
+        let after = after_the_kill(judged.steps, judged.kills)?;
         let text = self
             .texts
             .iter()
             .map(|alt| alt.value)
-            .find(|text| text.shown_by(&finding.detail, states.as_ref()))?;
+            .find(|text| text.shown_by(&finding.detail))?;
         let admitted = self.losses.iter().any(|alt| alt.value == loss)
             && after
                 .iter()
@@ -281,7 +218,7 @@ impl SampledFailure {
             (Root::Kill, None) => (after.is_empty(), None),
             (Root::Kill, Some(roots)) => (roots.contains(&self.ticket), None),
             (Root::FreshStore(positions), _) => {
-                match after_the_fresh_kill(judged.steps, judged.fired, judged.fresh) {
+                match after_the_fresh_kill(judged.steps, judged.kills) {
                     Some((since, order))
                         if since.contains(&Step::Checkpoint)
                             && positions.iter().any(|alt| alt.value == order) =>
@@ -320,6 +257,7 @@ impl Attributions {
         *self.0.entry(ticket).or_default() += 1;
     }
 
+    #[cfg(feature = "parquet")]
     pub fn count(&self, ticket: &str) -> usize {
         self.0.get(ticket).copied().unwrap_or(0)
     }
@@ -340,43 +278,7 @@ impl Attributions {
     }
 }
 
-pub const SAMPLED_FAILURES: [SampledFailure; 4] = [
-    SampledFailure {
-        ticket: "REL8-4189",
-        summary: "the vault's open rolls a killed checkpoint's journal forward and loses nodes under power loss",
-        codec: SnapshotCodecKind::Markdown,
-        kinds: &[Kind::StateMismatch],
-        root: Root::Kill,
-        losses: &[Alt { value: Loss::PowerLoss, witness: &[Op::Killed(Step::AppendA, 3), Op::Plain(Step::AppendB), Op::Killed(Step::Checkpoint, 36)] }, Alt { value: Loss::DirOrder, witness: &[Op::Killed(Step::AppendA, 3), Op::Plain(Step::AppendB), Op::Killed(Step::Checkpoint, 36)] }],
-        texts: &[Alt { value: Text::NodesLost, witness: &[Op::Killed(Step::AppendA, 3), Op::Plain(Step::AppendB), Op::Killed(Step::Checkpoint, 36)] }, Alt { value: Text::SomeNodesLost, witness: &[Op::Killed(Step::AppendA, 3), Op::Plain(Step::AppendB), Op::Killed(Step::Checkpoint, 36)] }],
-        later: &[
-            Alt { value: Step::RotateRelaxed, witness: &[Op::Killed(Step::AppendA, 3), Op::Killed(Step::Checkpoint, 24), Op::Plain(Step::RotateRelaxed), Op::Plain(Step::AppendA)] },
-            Alt { value: Step::AppendA, witness: &[Op::Killed(Step::AppendA, 3), Op::Killed(Step::Checkpoint, 24), Op::Killed(Step::AppendA, 1)] },
-            Alt { value: Step::AppendB, witness: &[Op::Killed(Step::AppendA, 3), Op::Killed(Step::Checkpoint, 24), Op::Plain(Step::AppendB)] },
-            Alt { value: Step::Sync, witness: &[Op::Plain(Step::AppendB), Op::Plain(Step::AppendA), Op::Killed(Step::Checkpoint, 36), Op::Killed(Step::Sync, 1)] },
-            Alt { value: Step::Rotate, witness: &[Op::Plain(Step::AppendA), Op::Killed(Step::Checkpoint, 24), Op::Killed(Step::AppendA, 3), Op::Killed(Step::Rotate, 1)] },
-            Alt { value: Step::Checkpoint, witness: &[Op::Killed(Step::AppendA, 3), Op::Killed(Step::Checkpoint, 24), Op::Plain(Step::Checkpoint)] },
-            Alt { value: Step::Restart, witness: &[Op::Plain(Step::AppendA), Op::Killed(Step::Checkpoint, 24), Op::Killed(Step::AppendA, 3), Op::Plain(Step::Restart), Op::Plain(Step::AppendA)] },
-        ],
-    },
-    SampledFailure {
-        ticket: "REL8-4189",
-        summary: "the same lost roll-forward: the vault refuses its store as changed on disk",
-        codec: SnapshotCodecKind::Markdown,
-        kinds: &[Kind::OpenFailed],
-        root: Root::Kill,
-        losses: &[Alt { value: Loss::PowerLoss, witness: &[Op::Killed(Step::AppendA, 3), Op::Killed(Step::Checkpoint, 24), Op::Plain(Step::AppendA), Op::Plain(Step::Sync)] }, Alt { value: Loss::DirOrder, witness: &[Op::Killed(Step::AppendA, 3), Op::Killed(Step::Checkpoint, 24), Op::Plain(Step::AppendA), Op::Plain(Step::Sync)] }],
-        texts: &[Alt { value: Text::ChangedOnDisk, witness: &[Op::Killed(Step::AppendA, 3), Op::Killed(Step::Checkpoint, 24), Op::Plain(Step::AppendA), Op::Plain(Step::Sync)] }],
-        later: &[
-            Alt { value: Step::RotateRelaxed, witness: &[Op::Killed(Step::AppendA, 3), Op::Killed(Step::Checkpoint, 24), Op::Plain(Step::RotateRelaxed), Op::Plain(Step::AppendA), Op::Plain(Step::Sync)] },
-            Alt { value: Step::AppendA, witness: &[Op::Killed(Step::AppendA, 3), Op::Killed(Step::Checkpoint, 24), Op::Killed(Step::AppendA, 3), Op::Plain(Step::Sync)] },
-            Alt { value: Step::AppendB, witness: &[Op::Killed(Step::AppendA, 3), Op::Killed(Step::Checkpoint, 24), Op::Plain(Step::AppendB), Op::Plain(Step::Sync)] },
-            Alt { value: Step::Sync, witness: &[Op::Killed(Step::AppendB, 3), Op::Killed(Step::Checkpoint, 28), Op::Killed(Step::AppendA, 3), Op::Plain(Step::Sync)] },
-            Alt { value: Step::Rotate, witness: &[Op::Plain(Step::AppendA), Op::Killed(Step::Checkpoint, 24), Op::Plain(Step::AppendA), Op::Plain(Step::Rotate)] },
-            Alt { value: Step::Checkpoint, witness: &[Op::Killed(Step::AppendA, 3), Op::Killed(Step::Checkpoint, 24), Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint)] },
-            Alt { value: Step::Restart, witness: &[Op::Plain(Step::Checkpoint), Op::Plain(Step::AppendA), Op::Killed(Step::Checkpoint, 33), Op::Plain(Step::AppendA), Op::Killed(Step::AppendA, 1)] },
-        ],
-    },
+pub const SAMPLED_FAILURES: [SampledFailure; 2] = [
     SampledFailure {
         ticket: "REL8-4190",
         summary: "Parquet's open removes the old part before the new manifest's rename is durable",

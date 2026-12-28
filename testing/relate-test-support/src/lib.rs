@@ -35,6 +35,8 @@ pub mod exists_matrix;
 pub mod fetch;
 #[cfg(feature = "fold_shapes")]
 pub mod fold_shapes;
+#[cfg(feature = "folder_verify")]
+pub mod folder_verify;
 pub mod fs_snapshot;
 pub mod fused_seek;
 pub mod git;
@@ -81,6 +83,8 @@ pub mod temporal;
 /// Shared [`Value`] fixtures: the one constructor per value kind the
 /// engine's test suites repeat.
 pub mod values;
+#[cfg(feature = "vfs_walk")]
+pub mod vfs_snapshot;
 #[cfg(feature = "vfs_walk")]
 pub mod vfs_walk;
 

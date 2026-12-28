@@ -7,8 +7,9 @@
 //! sequence it treats every mutating VFS call of the last step as a crash
 //! point and, at each, every crash image inside the stated
 //! [`PersistenceBound`] under both values of the one trusted-base knob
-//! (`EntryDurability`), for the Parquet and JSON codecs (the sampled tier also
-//! covers the markdown vault, see [`sampled`]), on a
+//! (`EntryDurability`), for Parquet, JSON, Markdown, and a synthetic
+//! `FolderCodec` (bounded at `min(3)` memory / `min(2)` native for folder
+//! codecs, plus full-bound sampled tier in [`sampled`]), on a
 //! recorded-trace crash VFS over `MemoryVfs` (and, for a smaller bound, over
 //! a real directory through `NativeVfs`).
 //!
@@ -29,10 +30,8 @@
 //! - Images: `Kill`, `PowerLoss`, a tear at `{1, len/2, len-1}` of each
 //!   pending write, every subset of at most two pending directory
 //!   operations; `ZeroFill` only in the tests that name it.
-//! - Gaps: op values (one fixed value per shape), the markdown vault outside
-//!   the sampled tier (and there only with named nodes and under a bound
-//!   without torn writes), the rkyv, structured folder and bundle codecs, the
-//!   path-open store layout, Windows.
+//! - Gaps: op values (one fixed value per shape), the rkyv and bundle codecs,
+//!   the path-open store layout, Windows.
 //!
 //! # Confirmed defects
 //!
@@ -60,7 +59,7 @@ use relate_test_support::crash_vfs::{
 };
 use state_support::state_json;
 use std::collections::BTreeSet;
-use sut::{kill_image, Run, Step, KILL_POLICY};
+use sut::{codec_state, kill_image, Run, Step, ALPHABET, KILL_POLICY};
 
 pub(crate) fn no_tear_no_reorder() -> PersistenceBound {
     PersistenceBound {
@@ -125,6 +124,114 @@ fn inv_dur_2_open_is_a_fixpoint_and_a_crash_inside_it_recovers_bounded() {
             bound: &PersistenceBound::default(),
             depth: Depth::Fixpoint,
         },
+    );
+}
+
+#[test]
+fn inv_dur_1_folder_every_crash_point_bounded() {
+    driver::sweep_codecs(
+        &driver::folder_codecs(),
+        ALPHABET,
+        "INV-DUR-1 folder memory",
+        crash_depth().min(3),
+        driver::Sweep {
+            disk: Disk::Memory,
+            bound: &PersistenceBound::default(),
+            depth: Depth::Recovery,
+        },
+    );
+}
+
+#[test]
+fn inv_dur_1_folder_native_vfs_crash_points_bounded() {
+    let root = tempfile::tempdir().expect("native root");
+    driver::sweep_codecs(
+        &driver::folder_codecs(),
+        ALPHABET,
+        "INV-DUR-1 folder native",
+        crash_depth().min(2),
+        driver::Sweep {
+            disk: Disk::Native(root.path()),
+            bound: &PersistenceBound::default(),
+            depth: Depth::Recovery,
+        },
+    );
+}
+
+#[test]
+fn inv_dur_2_folder_open_is_a_fixpoint_and_a_crash_inside_it_recovers_bounded() {
+    driver::sweep_codecs(
+        &driver::folder_codecs(),
+        ALPHABET,
+        "INV-DUR-2 folder",
+        crash_depth().min(3),
+        driver::Sweep {
+            disk: Disk::Memory,
+            bound: &PersistenceBound::default(),
+            depth: Depth::Fixpoint,
+        },
+    );
+}
+
+#[test]
+fn inv_dur_1_folder_out_of_order_and_zero_fill_witnesses() {
+    let bound = zero_fill_bound();
+    let witnesses: &[&[Step]] = &[
+        &[Step::AppendA],
+        &[Step::AppendA, Step::Checkpoint],
+        &[Step::AppendB, Step::Checkpoint],
+        &[
+            Step::AppendA,
+            Step::Checkpoint,
+            Step::AppendB,
+            Step::Checkpoint,
+        ],
+        &[
+            Step::AppendA,
+            Step::RotateRelaxed,
+            Step::AppendB,
+            Step::Checkpoint,
+        ],
+    ];
+    for codec in driver::folder_codecs() {
+        driver::assert_witnesses_clean(
+            witnesses,
+            codec,
+            driver::Sweep {
+                disk: Disk::Memory,
+                bound: &bound,
+                depth: Depth::Recovery,
+            },
+        );
+    }
+}
+
+#[test]
+fn inv_dur_1_sanitized_key_prevents_markdown_stub_masking() {
+    let mut run = Run::on_memory(SnapshotCodecKind::Markdown);
+    for step in [Step::AppendB, Step::Sync, Step::Checkpoint] {
+        run.apply(step);
+    }
+    let img = kill_image(&run.vfs);
+    let target_stem = relate_markdown::sanitize_name_path("n:1001e0").expect("sanitized stem");
+    assert_ne!(target_stem, "n:1001e0");
+    let target_path = format!("B/{target_stem}.md");
+    assert!(
+        img.file(&target_path).is_some(),
+        "expected checkpointed target file {target_path}"
+    );
+    let without_target = CrashImage::new(
+        img.iter()
+            .filter(|(path, _)| *path != target_path)
+            .map(|(path, bytes)| (path.to_string(), bytes.to_vec())),
+    );
+    let expected = codec_state(SnapshotCodecKind::Markdown, &run.model.prefix_graph(1));
+    let (graph, _) = oracle::open_image(&without_target, SnapshotCodecKind::Markdown)
+        .expect("vault without target file opens with a dangling wikilink stub");
+    assert_ne!(
+        codec_state(SnapshotCodecKind::Markdown, &graph),
+        expected,
+        "missing target file must not be masked by a materialized stub"
     );
 }
 
@@ -455,63 +562,67 @@ fn inv_dur_2_canary_a_clean_image_is_rechecked_under_the_other_policy() {
     );
 }
 
-/// The markdown vault's anchor is its sidecar manifest: a fresh store holds
-/// the one its creating open published (checkpoint LSN 0), and a checkpoint's
-/// publication moves it to the pin.
 #[test]
 fn inv_dur_3_the_markdown_anchor_names_its_checkpoint() {
-    let mut run = Run::on_memory(SnapshotCodecKind::Markdown);
-    let fresh = kill_image(&run.vfs);
-    assert!(fresh
-        .file(SnapshotCodecKind::Markdown.checkpoint_image())
-        .is_some());
-    assert_eq!(run.model.checkpoint_lsn(&fresh), Ok(0));
-    for step in [Step::AppendA, Step::Sync, Step::Checkpoint] {
-        run.apply(step);
+    for codec in driver::folder_codecs() {
+        let mut run = Run::on_memory(codec);
+        let fresh = kill_image(&run.vfs);
+        assert!(fresh.file(codec.checkpoint_image()).is_some(), "{codec:?}");
+        assert_eq!(run.model.checkpoint_lsn(&fresh), Ok(0), "{codec:?}");
+        for step in [Step::AppendA, Step::Sync, Step::Checkpoint] {
+            run.apply(step);
+        }
+        assert!(run.stopped().is_none(), "{codec:?}");
+        assert_eq!(
+            run.model.checkpoint_lsn(&kill_image(&run.vfs)),
+            Ok(1),
+            "{codec:?}"
+        );
     }
-    assert!(run.stopped().is_none());
-    assert_eq!(run.model.checkpoint_lsn(&kill_image(&run.vfs)), Ok(1));
 }
 
-/// Negative control: a manifest no checkpoint published is an error, never a
-/// guessed LSN, under the vault's anchor too.
 #[test]
 fn inv_dur_3_canary_a_foreign_markdown_manifest_is_unexplained() {
-    let mut run = Run::on_memory(SnapshotCodecKind::Markdown);
-    run.apply(Step::AppendA);
-    run.apply(Step::Sync);
-    let img = kill_image(&run.vfs);
-    let foreign = CrashImage::new(img.iter().map(|(path, bytes)| {
-        let mut bytes = bytes.to_vec();
-        if path == SnapshotCodecKind::Markdown.checkpoint_image() {
-            bytes.extend_from_slice(b" ");
-        }
-        (path.to_string(), bytes)
-    }));
-    let error = run
-        .model
-        .checkpoint_lsn(&foreign)
-        .expect_err("a foreign manifest");
-    assert!(error.contains("no checkpoint published"), "{error}");
+    for codec in driver::folder_codecs() {
+        let mut run = Run::on_memory(codec);
+        run.apply(Step::AppendA);
+        run.apply(Step::Sync);
+        let img = kill_image(&run.vfs);
+        let foreign = CrashImage::new(img.iter().map(|(path, bytes)| {
+            let mut bytes = bytes.to_vec();
+            if path == codec.checkpoint_image() {
+                bytes.extend_from_slice(b" ");
+            }
+            (path.to_string(), bytes)
+        }));
+        let error = run
+            .model
+            .checkpoint_lsn(&foreign)
+            .expect_err("a foreign manifest");
+        assert!(
+            error.contains("no checkpoint published"),
+            "{codec:?}: {error}"
+        );
+    }
 }
 
-/// A journal intent naming a checkpoint the run never published is an error;
-/// one naming a published checkpoint is the roll-forward the open may take.
 #[test]
 fn inv_dur_3_a_journal_intent_names_a_published_checkpoint_or_is_unexplained() {
-    let mut run = Run::on_memory(SnapshotCodecKind::Markdown);
-    for step in [Step::AppendA, Step::Sync, Step::Checkpoint] {
-        run.apply(step);
-    }
     let intent = |lsn: u64| {
         CrashImage::new([(
-            facts::MARKDOWN_JOURNAL_INTENT.to_string(),
+            facts::FOLDER_JOURNAL_INTENT.to_string(),
             format!("{{\"checkpoint_lsn\":{lsn}}}").into_bytes(),
         )])
     };
-    assert_eq!(run.model.roll_forward_lsn(&intent(1)), Ok(Some(1)));
-    assert!(run.model.roll_forward_lsn(&intent(7)).is_err());
-    assert_eq!(run.model.roll_forward_lsn(&kill_image(&run.vfs)), Ok(None));
+    for codec in driver::folder_codecs() {
+        let mut run = Run::on_memory(codec);
+        for step in [Step::AppendA, Step::Sync, Step::Checkpoint] {
+            run.apply(step);
+        }
+        assert_eq!(run.model.roll_forward_lsn(&intent(1)), Ok(Some(1)));
+        assert!(run.model.roll_forward_lsn(&intent(7)).is_err());
+        assert_eq!(run.model.roll_forward_lsn(&kill_image(&run.vfs)), Ok(None));
+    }
     let json = Run::on_memory(SnapshotCodecKind::Json);
     assert_eq!(json.model.roll_forward_lsn(&intent(1)), Ok(None));
 }

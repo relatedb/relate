@@ -26,7 +26,9 @@ use super::layout::{ENGINE_DIR, JOURNAL_DIR, JOURNAL_INTENT, JOURNAL_PREIMAGE, J
 use super::manifest::{read_manifest, write_manifest, SidecarManifest};
 use super::vault::{engine_entries, file_name, stats_drift, vault_stats, VaultWalk};
 use crate::codec::folder::FolderFiles;
-use crate::vfs::{atomic_write, atomic_write_batch, read_to_vec, virt_join, Vfs, VfsEntryKind};
+use crate::vfs::{
+    atomic_write, atomic_write_batch, read_to_vec, virt_join, virt_parent, Vfs, VfsEntryKind,
+};
 use crate::StoreTarget;
 use relate_core::Result;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +52,11 @@ pub(in crate::codec) fn recover(target: &StoreTarget, family: &FolderFiles<'_>) 
                 && manifest.commit_ts == intent.commit_ts
                 && manifest.files == intent.files
         }) {
+            vfs.sync_dir(ENGINE_DIR).map_err(|e| {
+                family.error(format!(
+                    "syncing engine directory before clearing checkpoint journal: {e}"
+                ))
+            })?;
             return clear(target, family);
         }
         // The crashed checkpoint walked under the exclusion set its own
@@ -59,8 +66,10 @@ pub(in crate::codec) fn recover(target: &StoreTarget, family: &FolderFiles<'_>) 
         let exclusions = VaultExclusions::of(&intent.exclude);
         let files = VaultWalk::under(&*vfs, family, &exclusions).vault()?;
         if stats_drift(&vault_stats(&files), &intent, family).is_empty() {
-            let paths: Vec<String> = intent.files.keys().cloned().collect();
-            let next = intent.with_recorded_mtimes(&*vfs, &paths)?;
+            let preimage = read_preimage(&*vfs, family)?;
+            sync_roll_forward_dirs(&*vfs, family, &intent, &preimage)?;
+            let next =
+                intent.with_recorded_mtimes(&*vfs, files.iter().map(|f| f.walked.path.as_str()))?;
             write_manifest(&*vfs, family, &next)?;
         } else {
             let owned = Owned {
@@ -75,6 +84,45 @@ pub(in crate::codec) fn recover(target: &StoreTarget, family: &FolderFiles<'_>) 
     // leaves through the same removal a successful checkpoint's clear
     // performs — the one journal-removal spelling.
     clear(target, family)
+}
+
+fn ancestor_dirs(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(virt_parent(path).unwrap_or("")), |&dir| {
+        (!dir.is_empty()).then(|| virt_parent(dir).unwrap_or(""))
+    })
+}
+
+fn sync_roll_forward_dirs(
+    vfs: &dyn Vfs,
+    class: &FolderFiles<'_>,
+    intent: &SidecarManifest,
+    preimage: &BTreeSet<String>,
+) -> Result<()> {
+    let mut required: BTreeSet<&str> = BTreeSet::from([""]);
+    for path in intent.files.keys() {
+        required.extend(ancestor_dirs(path));
+    }
+    let best_effort: BTreeSet<&str> = preimage
+        .iter()
+        .flat_map(|path| ancestor_dirs(path))
+        .filter(|dir| !required.contains(dir))
+        .collect();
+    let sync_err = |dir: &str, err| {
+        class.error(format!(
+            "syncing directory '{dir}' before rolling forward checkpoint: {err}"
+        ))
+    };
+    for dir in &required {
+        vfs.sync_dir(dir).map_err(|err| sync_err(dir, err))?;
+    }
+    for dir in best_effort {
+        if let Err(err) = vfs.sync_dir(dir) {
+            if vfs.exists(dir)? {
+                return Err(sync_err(dir, err));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every path a pending checkpoint names — the files its intent records
@@ -380,6 +428,13 @@ pub(super) fn stage_prepared(
     manifest: &SidecarManifest,
 ) -> Result<()> {
     let vfs = target.vfs();
+    if vfs.exists(ENGINE_DIR)? {
+        vfs.sync_dir(ENGINE_DIR).map_err(|e| {
+            class.error(format!(
+                "syncing engine directory before staging checkpoint journal: {e}"
+            ))
+        })?;
+    }
     let preimage = serde_json::to_vec(preimage_paths)
         .map_err(|e| class.error(format!("serializing checkpoint pre-image: {e}")))?;
     let mut batch: Vec<(String, &[u8])> = Vec::with_capacity(staged.len() + 1);

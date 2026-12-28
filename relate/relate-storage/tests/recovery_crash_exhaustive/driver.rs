@@ -46,10 +46,6 @@ pub const POLICIES: [CrashPolicy; 2] = [
     CrashPolicy::pessimistic(EntryDurability::DirSyncOnly),
 ];
 
-/// The codecs the exhaustive enumeration covers (JSON always; Parquet when
-/// compiled). The markdown vault is left to the sampled tier: its checkpoint
-/// publication is many files and a journal, which multiplies the crash points
-/// per step and would several-fold the sweep's wall clock.
 pub fn codecs() -> Vec<SnapshotCodecKind> {
     [SnapshotCodecKind::Parquet, SnapshotCodecKind::Json]
         .into_iter()
@@ -57,10 +53,18 @@ pub fn codecs() -> Vec<SnapshotCodecKind> {
         .collect()
 }
 
-/// The codecs the sampled tier covers: [`codecs`] and the markdown vault.
+pub fn folder_codecs() -> Vec<SnapshotCodecKind> {
+    SnapshotCodecKind::compiled()
+        .iter()
+        .copied()
+        .chain(std::iter::once(SnapshotCodecKind::Folder))
+        .filter(|codec| codec.is_folder_store())
+        .collect()
+}
+
 pub fn sampled_codecs() -> Vec<SnapshotCodecKind> {
     let mut all = codecs();
-    all.push(SnapshotCodecKind::Markdown);
+    all.extend(folder_codecs());
     all
 }
 
@@ -369,11 +373,15 @@ pub fn assert_witnesses_clean(witnesses: &[&[Step]], codec: SnapshotCodecKind, s
     }
 }
 
-/// Run the sweep over every sequence up to `n` steps of `alphabet`, report
-/// its findings and duration, assert none, and return the stop histogram.
-pub fn sweep_counted(alphabet: &[Step], label: &str, n: usize, sweep: Sweep<'_>) -> Stops {
+pub fn sweep_codecs(
+    codecs: &[SnapshotCodecKind],
+    alphabet: &[Step],
+    label: &str,
+    n: usize,
+    sweep: Sweep<'_>,
+) -> Stops {
     let started = std::time::Instant::now();
-    let (found, stops) = explore_all_counted(alphabet, n, sweep);
+    let (found, stops) = explore_codecs(codecs, alphabet, n, sweep);
     eprintln!(
         "{label} N={n}: {} findings, stopped sequences {stops:?}, {:?}",
         found.len(),
@@ -385,6 +393,10 @@ pub fn sweep_counted(alphabet: &[Step], label: &str, n: usize, sweep: Sweep<'_>)
     );
     assert_no_findings(&found);
     stops
+}
+
+pub fn sweep_counted(alphabet: &[Step], label: &str, n: usize, sweep: Sweep<'_>) -> Stops {
+    sweep_codecs(&codecs(), alphabet, label, n, sweep)
 }
 
 /// [`sweep_counted`] over the one-epoch alphabet.

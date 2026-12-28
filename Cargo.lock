@@ -3606,7 +3606,12 @@ version = "1.7.1"
 dependencies = [
  "indexmap",
  "relate-codec-markdown",
+ "relate-core",
+ "relate-engine-api",
+ "relate-executor",
  "relate-model",
+ "relate-storage-codec-structured",
+ "relate-test-support",
  "relate-wire",
  "serde_json",
 ]

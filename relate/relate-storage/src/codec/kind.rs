@@ -294,7 +294,7 @@ impl SnapshotCodecKind {
     /// folder-store question derives from — the engine directory, the
     /// envelope and LSN readers, the pre-lease routing, the sidecar
     /// classification, and a measurement loop's container work.
-    pub(crate) const fn is_folder_store(self) -> bool {
+    pub const fn is_folder_store(self) -> bool {
         match self {
             Self::Markdown | Self::Folder => true,
             Self::Parquet | Self::Json | Self::Rkyv | Self::Vortex => false,
@@ -409,7 +409,15 @@ mod tests {
             .any(|c| c == SnapshotCodecKind::Markdown || c == SnapshotCodecKind::Folder));
         for kind in SnapshotCodecKind::compiled() {
             assert_eq!(kind.writes_vault(), *kind == SnapshotCodecKind::Markdown);
+            assert_eq!(
+                kind.is_folder_store(),
+                matches!(
+                    kind,
+                    SnapshotCodecKind::Markdown | SnapshotCodecKind::Folder
+                )
+            );
         }
+        assert!(SnapshotCodecKind::Folder.is_folder_store());
     }
 
     /// Every spelling the codec parse takes as a built-in — and the

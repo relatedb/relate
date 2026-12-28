@@ -40,6 +40,7 @@ pub(in crate::codec) struct VaultWalk<'a> {
 /// design — the checkpoint's census and its post-apply view prune
 /// read the tree at two different moments, before and after the
 /// apply writes.
+#[derive(Default)]
 struct Walked {
     paths: Vec<WalkedPath>,
     views: Vec<String>,
@@ -104,24 +105,30 @@ impl<'a> VaultWalk<'a> {
         Ok(walked)
     }
 
-    /// The traversal in its own order, mode chosen by worker count: a
-    /// native host with more than one worker takes the concurrent walk;
-    /// every other host — a single-worker native host, and wasm32,
-    /// which has no concurrent walk at all — falls through to the
-    /// serial recursion. No platform carries an impossible branch.
+    #[cfg(target_arch = "wasm32")]
     fn traverse(&self) -> Result<Walked> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let workers = queue::walk_workers();
-            if workers > 1 {
-                return self.walked_concurrent(workers);
-            }
-        }
-        let mut walked = Walked {
-            paths: Vec::new(),
-            views: Vec::new(),
-        };
+        let mut walked = Walked::default();
         self.walk_dir("", &mut walked)?;
+        Ok(walked)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn traverse(&self) -> Result<Walked> {
+        self.traverse_with_workers(queue::walk_workers())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn traverse_with_workers(&self, workers: usize) -> Result<Walked> {
+        let root = self.entries("")?;
+        let mut walked = Walked::default();
+        classify(self.class, root.files, &mut walked);
+        if workers > 1 && root.dirs.len() >= 2 {
+            let capped = root.dirs.len().min(workers);
+            return self.walked_concurrent(walked, root.dirs, capped);
+        }
+        for subdir in root.dirs {
+            self.walk_dir(&subdir, &mut walked)?;
+        }
         Ok(walked)
     }
 
@@ -344,6 +351,57 @@ mod tests {
     use super::*;
     use crate::vfs::MemoryVfs;
 
+    fn sorted(mut walked: Walked) -> (Vec<String>, Vec<String>) {
+        walked.paths.sort_by(|a, b| a.path.cmp(&b.path));
+        walked.views.sort();
+        (
+            walked.paths.into_iter().map(|p| p.path).collect(),
+            walked.views,
+        )
+    }
+
+    struct SymlinkVfs(MemoryVfs);
+
+    impl Vfs for SymlinkVfs {
+        fn durable(&self) -> bool {
+            self.0.durable()
+        }
+        fn create_dir_all(&self, path: &str) -> Result<()> {
+            self.0.create_dir_all(path)
+        }
+        fn list_dir(&self, path: &str) -> Result<Vec<String>> {
+            self.0.list_dir(path)
+        }
+        fn exists(&self, path: &str) -> Result<bool> {
+            self.0.exists(path)
+        }
+        fn metadata(&self, path: &str) -> Result<VfsMeta> {
+            if path.ends_with(".sym") {
+                return Ok(VfsMeta::symlink(0));
+            }
+            self.0.metadata(path)
+        }
+        fn open(
+            &self,
+            path: &str,
+            opts: crate::vfs::VfsOpen,
+        ) -> Result<Box<dyn crate::vfs::VfsFile>> {
+            self.0.open(path, opts)
+        }
+        fn open_exclusive(&self, path: &str) -> Result<Option<Box<dyn crate::vfs::VfsFile>>> {
+            self.0.open_exclusive(path)
+        }
+        fn remove_file(&self, path: &str) -> Result<()> {
+            self.0.remove_file(path)
+        }
+        fn remove_dir_all(&self, path: &str) -> Result<()> {
+            self.0.remove_dir_all(path)
+        }
+        fn rename(&self, from: &str, to: &str) -> Result<()> {
+            self.0.rename(from, to)
+        }
+    }
+
     /// The two traversal modes are one answer: the serial recursion
     /// (the single-worker mode — wasm32, or a native host whose
     /// available parallelism is one) and the concurrent walk return the
@@ -371,21 +429,10 @@ mod tests {
         let open = crate::codec::markdown::builtin(None);
         let class = FolderFiles::candidates(&open, &["inbox".to_string()]);
         let walk = VaultWalk::new(&vfs, &class);
-        let sorted = |mut walked: Walked| {
-            walked.paths.sort_by(|a, b| a.path.cmp(&b.path));
-            walked.views.sort();
-            (
-                walked.paths.into_iter().map(|p| p.path).collect::<Vec<_>>(),
-                walked.views,
-            )
-        };
-        let mut serial = Walked {
-            paths: Vec::new(),
-            views: Vec::new(),
-        };
+        let mut serial = Walked::default();
         walk.walk_dir("", &mut serial).unwrap();
         let serial = sorted(serial);
-        let concurrent = sorted(walk.walked_concurrent(4).unwrap());
+        let concurrent = sorted(walk.traverse_with_workers(4).unwrap());
         assert_eq!(serial, concurrent);
         // And the answer is the tree's: excluded and hidden paths out
         // (the markdown codec walks visible files only), views in their
@@ -401,5 +448,78 @@ mod tests {
             ]
         );
         assert_eq!(serial.1, ["Person/index.md", "index.md"]);
+    }
+
+    #[test]
+    fn vault_walk_fast_path_matches_serial_for_zero_one_and_many_subdirs() {
+        let cases: &[&[&str]] = &[
+            &["Root.md", "index.md", ".hidden/Skip.md"],
+            &["Root.md", "Only/A.md", "Only/deep/B.md", "Only/index.md"],
+            &[
+                "Root.md",
+                "A/One.md",
+                "B/Two.md",
+                "C/sub/Three.md",
+                "D/Four.md",
+                "E/Five.md",
+                "B/index.md",
+            ],
+        ];
+        let open = crate::codec::markdown::builtin(None);
+        let class = FolderFiles::candidates(&open, &[]);
+        for files in cases {
+            let vfs = MemoryVfs::new();
+            for path in *files {
+                crate::atomic_write(&vfs, path, b"---\n---\n").unwrap();
+            }
+            let walk = VaultWalk::new(&vfs, &class);
+            let mut serial = Walked::default();
+            walk.walk_dir("", &mut serial).unwrap();
+            let expected = sorted(serial);
+            for workers in [1, 2, 4, 8] {
+                assert_eq!(
+                    sorted(walk.traverse_with_workers(workers).unwrap()),
+                    expected,
+                    "workers={workers}, files={files:?}"
+                );
+            }
+            let (paths, views) = walk.walked_both().unwrap();
+            let got = (paths.into_iter().map(|p| p.path).collect::<Vec<_>>(), views);
+            assert_eq!(got, expected);
+        }
+    }
+
+    #[test]
+    fn vault_walk_preserves_dfs_error_order_across_root_and_subdirs() {
+        let open = crate::codec::markdown::builtin(None);
+        let class = FolderFiles::candidates(&open, &[]);
+
+        let subdir_mem = MemoryVfs::new();
+        for path in ["a/sub/bad.sym", "a-b/bad.sym", "b/bad.sym", "z/ok.md"] {
+            crate::atomic_write(&subdir_mem, path, b"---\n---\n").unwrap();
+        }
+        let subdir_vfs = SymlinkVfs(subdir_mem);
+        let walk = VaultWalk::new(&subdir_vfs, &class);
+        let serial_err = walk.traverse_with_workers(1).err().unwrap().to_string();
+        assert!(serial_err.contains("a/sub/bad.sym"), "{serial_err}");
+        for workers in [2, 4, 8] {
+            let err = walk
+                .traverse_with_workers(workers)
+                .err()
+                .unwrap()
+                .to_string();
+            assert_eq!(err, serial_err, "workers={workers}");
+        }
+
+        let root_mem = MemoryVfs::new();
+        for path in ["bad.sym", "a/bad.sym", "b/bad.sym"] {
+            crate::atomic_write(&root_mem, path, b"---\n---\n").unwrap();
+        }
+        let root_vfs = SymlinkVfs(root_mem);
+        let walk = VaultWalk::new(&root_vfs, &class);
+        let serial_err = walk.traverse_with_workers(1).err().unwrap().to_string();
+        let concurrent_err = walk.traverse_with_workers(8).err().unwrap().to_string();
+        assert_eq!(concurrent_err, serial_err);
+        assert!(serial_err.contains("entry bad.sym"), "{serial_err}");
     }
 }

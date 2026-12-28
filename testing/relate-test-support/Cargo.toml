@@ -135,6 +135,14 @@ fold_shapes = ["dep:relate-ir", "dep:relate-names"]
 # open. Pulls the facade (the population path is the public API, under
 # test wherever a suite opens the fixture).
 pokec = ["dep:relate"]
+folder_verify = [
+    "crash_vfs",
+    "graph",
+    "vfs_walk",
+    "dep:relate-storage",
+    "dep:relate-executor",
+    "dep:serde_json",
+]
 
 [[example]]
 name = "safe_invariance"

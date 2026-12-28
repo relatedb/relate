@@ -447,16 +447,16 @@ pub fn codec_state(codec: SnapshotCodecKind, graph: &Graph) -> serde_json::Value
 /// frame of an earlier epoch that resurfaces still replays to another state.
 pub fn ops_for_codec(codec: SnapshotCodecKind, shape: Shape, lsn: u64, epoch: u64) -> Vec<RedoOp> {
     let mut ops = ops_for(shape, lsn, epoch);
-    if CodecFacts::of(codec).names_nodes() {
+    if let Some(key) = CodecFacts::of(codec).node_name_key() {
         for op in &mut ops {
             if let RedoOp::CreateNode { id, properties, .. } = op {
                 let mut named: BTreeMap<String, Value> = properties
                     .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
                 named.insert(
-                    "name".to_string(),
-                    Value::String(format!("n{id}e{epoch}").into()),
+                    key.to_string(),
+                    Value::String(format!("n:{id}e{epoch}").into()),
                 );
                 *properties = PropertyMap::share(named);
             }
@@ -486,7 +486,8 @@ impl Run {
     /// the trace.
     pub fn start(inner: Arc<dyn Vfs>, codec: SnapshotCodecKind) -> Self {
         let vfs = CrashVfs::over(inner, true);
-        let target = StoreTarget::from_vfs_with_codec(Arc::clone(&vfs) as _, codec)
+        let target = CodecFacts::of(codec)
+            .open_target(Arc::clone(&vfs) as _)
             .expect("target over CrashVfs");
         let (_graph, wal) = open_store::<Graph>(&target).expect("creating open");
         let mut model = Model {
@@ -660,6 +661,11 @@ impl Run {
         };
         self.model.truncate_to(recovered.k);
         let rolled_forward = self.model.roll_forward_lsn(&img);
+        self.target = self
+            .model
+            .facts()
+            .open_target(Arc::clone(&self.vfs) as _)
+            .expect("target over CrashVfs");
         let Ok((graph, wal)) = open_store::<Graph>(&self.target) else {
             self.stopped = Some(Stop::Kill(ImageStop::OpenFailed));
             return true;
@@ -797,7 +803,10 @@ impl Run {
             return;
         };
         let vfs = CrashVfs::over_image(&img, true).expect("the cut image seeds a disk");
-        let target = StoreTarget::from_vfs_with_codec(Arc::clone(&vfs) as _, self.codec)
+        let target = self
+            .model
+            .facts()
+            .open_target(Arc::clone(&vfs) as _)
             .expect("target over the cut image");
         let Ok((graph, wal)) = open_store::<Graph>(&target) else {
             self.stopped = Some(Stop::Cut(ImageStop::OpenFailed));
@@ -823,6 +832,11 @@ impl Run {
     fn restart(&mut self) {
         self.wal = None;
         self.model.restarts.push(self.vfs.trace().len());
+        self.target = self
+            .model
+            .facts()
+            .open_target(Arc::clone(&self.vfs) as _)
+            .expect("target over CrashVfs");
         let (graph, wal) = open_store::<Graph>(&self.target).expect("live restart");
         let head = wal.lsn;
         assert_eq!(

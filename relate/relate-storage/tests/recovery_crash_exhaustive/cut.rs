@@ -38,6 +38,23 @@ fn inv_dur_1_every_crash_point_after_a_power_cut_bounded() {
     );
 }
 
+#[test]
+fn inv_dur_1_folder_every_crash_point_after_a_power_cut_bounded() {
+    let n = cut_depth().min(3);
+    let bound = PersistenceBound::default();
+    driver::sweep_codecs(
+        &driver::folder_codecs(),
+        CUT_ALPHABET,
+        "INV-DUR-1 folder power cut",
+        n,
+        driver::Sweep {
+            disk: Disk::Memory,
+            bound: &bound,
+            depth: Depth::Recovery,
+        },
+    );
+}
+
 /// A barriered commit survives a cut; an unbarriered one is gone; the store
 /// keeps appending at the next LSN.
 #[test]

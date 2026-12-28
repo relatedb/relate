@@ -26,11 +26,13 @@ impl VaultWalk<'_> {
     /// the error verdict selects the minimum directory under the DFS
     /// visit order — the exact directory the serial depth-first pass
     /// would have stopped at.
-    pub(super) fn walked_concurrent(&self, workers: usize) -> Result<Walked> {
-        // Only the queue needs sharing: each worker owns what it walked,
-        // and its joined handle hands the locals back — no shared output
-        // buffers, no per-item locking.
-        let queue = WalkQueue::new();
+    pub(super) fn walked_concurrent(
+        &self,
+        mut initial: Walked,
+        dirs: Vec<String>,
+        workers: usize,
+    ) -> Result<Walked> {
+        let queue = WalkQueue::new(dirs);
 
         let WorkerWalk { walked, failed } = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..workers)
@@ -40,15 +42,8 @@ impl VaultWalk<'_> {
                             paths: Vec::new(),
                             views: Vec::new(),
                         };
-                        // The worker's own first failure under the serial
-                        // pass's visit order — one answer, folded at the
-                        // join, never a collected Vec of failures the
-                        // parent then re-scans.
                         let mut failed: Option<FirstFailure> = None;
                         while let Some(dir) = queue.pop_dir() {
-                            // The guard owns this directory's completion —
-                            // the one the success path arms with children
-                            // and the failure and panic paths drop as-is.
                             let mut popped = PoppedDir {
                                 queue: &queue,
                                 children: Vec::new(),
@@ -67,41 +62,24 @@ impl VaultWalk<'_> {
                     })
                 })
                 .collect();
-            let mut merged = Walked {
-                paths: Vec::new(),
-                views: Vec::new(),
-            };
             let mut first: Option<FirstFailure> = None;
-            // A panicked worker surfaces at its own join — exactly where
-            // the scope would have propagated it — never through a
-            // poisoned shared buffer. Each worker arrives with its own
-            // visit-order-first failure; the fold keeps the least of
-            // them under the same comparison.
             for handle in handles {
                 let WorkerWalk { walked, failed } = crate::join_or_resume(handle);
-                merged.paths.extend(walked.paths);
-                merged.views.extend(walked.views);
+                initial.paths.extend(walked.paths);
+                initial.views.extend(walked.views);
                 if let Some(failure) = failed {
                     keep_first_failure(&mut first, failure);
                 }
             }
-            // The fold's answer is the same shape as each worker's: the
-            // merged walk and the least failure among them.
             WorkerWalk {
-                walked: merged,
+                walked: initial,
                 failed: first,
             }
         });
 
-        // The serial pass stops at the first failing directory in its
-        // depth-first order; the concurrent pass answers with the same
-        // one: each worker's first failure under that order, folded at
-        // the joins into the least of them.
         if let Some(first) = failed {
             return Err(first.error);
         }
-        // Merge order, deliberately unsorted: `VaultWalk::walked` —
-        // this method's only caller — owns each half's one global sort.
         Ok(walked)
     }
 }
@@ -167,12 +145,13 @@ struct WalkSlots {
 /// The walk's shared work queue: the unvisited directories and the
 /// in-flight count, under the one lock and the one condition
 /// variable. `in_flight` counts pushes minus completions, so it
-/// reaches zero exactly when the traversal is over (the root starts
-/// as the one in-flight push). A pusher notifies, and the completion
-/// that takes in_flight to zero wakes every waiter — idle workers
-/// sleep on the condvar instead of spinning against the mutex the
-/// busy workers need, and the whole termination argument lives here,
-/// beside the arithmetic that maintains it.
+/// reaches zero exactly when the traversal is over (seeded with
+/// `dirs.len()` in-flight pushes from the initial directory batch). A
+/// pusher notifies, and the completion that takes in_flight to zero
+/// wakes every waiter — idle workers sleep on the condvar instead of
+/// spinning against the mutex the busy workers need, and the whole
+/// termination argument lives here, beside the arithmetic that
+/// maintains it.
 ///
 /// The lock policy: the queue is held only across a pop or pure
 /// arithmetic — never across I/O — so a poisoned lock can only
@@ -186,13 +165,10 @@ struct WalkQueue {
 }
 
 impl WalkQueue {
-    /// The seeded queue: the vault root, one push in flight.
-    fn new() -> Self {
+    fn new(dirs: Vec<String>) -> Self {
+        let in_flight = dirs.len();
         Self {
-            slots: Mutex::new(WalkSlots {
-                dirs: vec![String::new()],
-                in_flight: 1,
-            }),
+            slots: Mutex::new(WalkSlots { dirs, in_flight }),
             work: Condvar::new(),
         }
     }
@@ -267,7 +243,7 @@ mod tests {
         // never reaches zero (the open hangs, never fails). Without
         // the guard, the pop_dir below parks forever: this test hangs,
         // not fails.
-        let queue = WalkQueue::new();
+        let queue = WalkQueue::new(vec![String::new()]);
         std::thread::scope(|scope| {
             let panicker = scope.spawn(|| {
                 let _dir = queue.pop_dir().expect("the seeded root");

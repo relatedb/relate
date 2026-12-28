@@ -20,7 +20,7 @@ fn walked_both_returns_paths_and_views_in_one_traversal() {
     let class = FolderFiles::candidates(&open, &["inbox".to_string()]);
     let walk = VaultWalk::new(&*spy, &class);
     let (paths, views) = walk.walked_both().unwrap();
-    let one_pass_lists = spy.take().list_dirs.len();
+    let one_pass_lists = spy.take().list_dirs().len();
     assert_eq!(
         paths.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(),
         ["Person/Ada.md"]
@@ -28,7 +28,7 @@ fn walked_both_returns_paths_and_views_in_one_traversal() {
     assert_eq!(views, ["Person/index.md", "index.md"]);
     let separate_paths = walk.paths().unwrap();
     let separate_views = walk.view_paths().unwrap();
-    let two_pass_lists = spy.take().list_dirs.len();
+    let two_pass_lists = spy.take().list_dirs().len();
     assert_eq!(
         separate_paths
             .iter()
@@ -48,9 +48,9 @@ fn stat_first_census_skips_reads_when_mtimes_match_and_reports_drift() {
     let census = stat_first_census(&fx.target, &class).unwrap();
     let log = fx.spy.take();
     assert!(
-        !log.read_opens.iter().any(|p| p.ends_with(".md")),
+        !log.read_opens().iter().any(|p| p.ends_with(".md")),
         "matching mtimes must not read .md files: {:?}",
-        log.read_opens
+        log.read_opens()
     );
     assert_eq!(
         census
@@ -100,7 +100,7 @@ fn with_recorded_mtimes_stats_only_requested_guarded_paths() {
         .with_recorded_mtimes(&*fx.spy, ["Person/Ada.md", "index.md"])
         .unwrap();
     let log = fx.spy.take();
-    assert_eq!(log.metadata, ["Person/Ada.md"]);
+    assert_eq!(log.metadata(), ["Person/Ada.md"]);
     assert!(updated.files["Person/Ada.md"].mtime.is_some());
     assert_eq!(updated.files["Person/Grace.md"].mtime, grace_mtime);
 }

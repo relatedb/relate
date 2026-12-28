@@ -12,13 +12,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use relate_executor::Graph;
-use relate_storage::{open_store, SnapshotCodecKind, StoreTarget};
+use relate_storage::{open_store, SnapshotCodecKind};
 use relate_test_support::crash_vfs::{
     crash_image, crash_points, persistence_choices, CrashImage, CrashPolicy, CrashVfs, Persistence,
     PersistenceBound, VfsEvent,
 };
 use serde_json::Value as Json;
 
+use crate::facts::CodecFacts;
 use crate::sut::{codec_state, kill_image, recovered_prefix, Model, Recovered};
 
 /// The durability invariant a [`Kind`] belongs to; the id every report names.
@@ -170,7 +171,8 @@ pub fn open_image(
     codec: SnapshotCodecKind,
 ) -> Result<(Graph, std::sync::Arc<CrashVfs>), String> {
     let vfs = CrashVfs::over_image(img, true).map_err(|e| e.to_string())?;
-    let target = StoreTarget::from_vfs_with_codec(Arc::clone(&vfs) as _, codec)
+    let target = CodecFacts::of(codec)
+        .open_target(Arc::clone(&vfs) as _)
         .map_err(|e| e.to_string())?;
     let (graph, wal) = open_store::<Graph>(&target).map_err(|e| e.to_string())?;
     drop(wal);
@@ -188,7 +190,9 @@ fn native_agrees(
     let dir = tempfile::tempdir_in(root).map_err(|e| e.to_string())?;
     let vfs = relate_test_support::crash_vfs::materialize_native(img, dir.path())
         .map_err(|e| e.to_string())?;
-    let target = StoreTarget::from_vfs_with_codec(vfs, codec).map_err(|e| e.to_string())?;
+    let target = CodecFacts::of(codec)
+        .open_target(vfs)
+        .map_err(|e| e.to_string())?;
     let (graph, wal) = open_store::<Graph>(&target).map_err(|e| format!("native open: {e}"))?;
     drop(wal);
     if codec_state(codec, &graph) == *expected {

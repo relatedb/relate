@@ -13,15 +13,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use relate_core::{Error, Result};
 use relate_markdown as md;
 use relate_model::folder_codec::{
-    EncodeGraph, EncodeInput, EncodeNode, EncodeRel, Encoded, ExistingFile, FolderFile,
-    FolderPatch, IncrementalEncodeInput, IncrementalEncoded, NodeKey, MAX_FOLDER_PATH_BYTES,
+    CodecOntology, EncodeGraph, EncodeInput, EncodeNode, EncodeRel, Encoded, ExistingFile,
+    FolderFile, FolderPatch, IncrementalEncodeInput, IncrementalEncoded, NodeKey,
+    MAX_FOLDER_PATH_BYTES,
 };
 use relate_model::{CypherValue, IndexMap};
 use serde_json::Value as Json;
 
 use super::label_keys::{
-    derive_key_name, extract_key_value, labelless_node_refusal, path_budget_refusal,
-    refuse_body_property_key, view_name_refusal, Carrier, LabelKeyPlan,
+    derive_key_name, extract_key_value, fold_representatives, labelless_node_refusal,
+    path_budget_refusal, refuse_body_property_key, view_name_refusal, Carrier, LabelKeyPlan,
 };
 use super::record::{EmbeddingKey, LearnedSchema, MarkdownRecord};
 use super::vault::path_is_view;
@@ -84,15 +85,12 @@ fn regenerate_learned(
     nodes: &[EncodeNode],
     rels: &[EncodeRel],
     bodies: &MarkdownBodyProperties,
+    ontology: Option<&CodecOntology>,
 ) -> Result<LearnedSchema> {
     let mut learned = previous.clone();
     for rel in rels {
         learned.rel_types.insert(rel.rel_type.clone());
     }
-    // One census: the by-label map of the live labeled nodes is both
-    // the retention verdict and the inference's input — the converted
-    // property maps are built only for labels the schema does not know,
-    // never for the whole graph on the checkpoint hot path.
     let mut by_label: BTreeMap<&str, Vec<&EncodeNode>> = BTreeMap::new();
     for node in nodes {
         if let Some(primary) = primary_label(node) {
@@ -102,12 +100,15 @@ fn regenerate_learned(
     learned
         .keys
         .retain(|label, _| by_label.contains_key(label.as_str()));
+    if let Some(vault_ont) = super::ontology::vault_ontology(ontology)? {
+        vault_ont.seed_vocabulary(&mut learned);
+        let label_folds = fold_representatives(by_label.keys().map(|&label| (label, label)));
+        vault_ont.bind_keys(&label_folds, &mut learned.keys);
+    }
     for (label, nodes) in &by_label {
         if learned.keys.contains_key(*label) {
             continue;
         }
-        // The exchanged property map, converted to the vault's Json
-        // shape once for the inference (the render pass's conversion).
         let entries: Vec<BTreeMap<String, Json>> = nodes
             .iter()
             .map(|node| {
@@ -606,37 +607,50 @@ impl<'a> ExistingMap<'a> {
     }
 }
 
+struct EncodeRequest<'a> {
+    graph: &'a EncodeGraph,
+    ontology: Option<&'a CodecOntology>,
+    vector_properties: &'a BTreeSet<(String, String)>,
+    explicit_bodies: Option<&'a MarkdownBodyProperties>,
+    existing: ExistingMap<'a>,
+}
+
 fn encode_with(
-    graph: &EncodeGraph,
-    vector_properties: &BTreeSet<(String, String)>,
+    req: EncodeRequest<'_>,
     record: MarkdownRecord,
-    explicit_bodies: Option<&MarkdownBodyProperties>,
-    existing: ExistingMap<'_>,
 ) -> std::result::Result<(FolderPatch, MarkdownRecord), Decline> {
-    let (nodes, rels) = (&graph.nodes, &graph.rels);
+    let (nodes, rels) = (&req.graph.nodes, &req.graph.rels);
     let super::ResolvedBodies {
         materialized: bodies,
         recorded,
-    } = existing.resolve_bodies(explicit_bodies, &record.bodies)?;
-    let learned = regenerate_learned(&record.learned, nodes, rels, &bodies)?;
-    existing.require_learned_unchanged(&learned, &record.learned)?;
+    } = req
+        .existing
+        .resolve_bodies(req.explicit_bodies, &record.bodies)?;
+    let learned = regenerate_learned(&record.learned, nodes, rels, &bodies, req.ontology)?;
+    req.existing
+        .require_learned_unchanged(&learned, &record.learned)?;
 
-    let existing_folded = existing.folded_paths();
+    let existing_folded = req.existing.folded_paths();
     let plans = plan_node_files(nodes, &learned, &existing_folded, &bodies)?;
 
-    let (scope, mut embeddings) =
-        existing.render_set(nodes, rels, &plans, &record.embeddings, vector_properties)?;
+    let (scope, mut embeddings) = req.existing.render_set(
+        nodes,
+        rels,
+        &plans,
+        &record.embeddings,
+        req.vector_properties,
+    )?;
 
     let links_by_start = build_links_for(rels, &plans, &scope)?;
     let ctx = RenderContext {
-        vector_props: vector_properties,
+        vector_props: req.vector_properties,
         rel_types: &learned.rel_types,
         bodies: &bodies,
         scope: &scope,
     };
     let rendered = render_node_files(nodes, &plans, links_by_start, &ctx, &mut embeddings)?;
     let planned_paths: BTreeSet<&str> = plans.values().map(|plan| plan.path.as_str()).collect();
-    let changes = existing.changes(&planned_paths, &rendered)?;
+    let changes = req.existing.changes(&planned_paths, &rendered)?;
     Ok(finalize_patch(
         nodes, &plans, changes, rendered, learned, recorded, embeddings,
     )?)
@@ -647,13 +661,14 @@ pub(super) fn encode(
     record: MarkdownRecord,
     explicit_bodies: Option<&MarkdownBodyProperties>,
 ) -> Result<(FolderPatch, MarkdownRecord)> {
-    match encode_with(
-        input.graph,
-        input.vector_properties,
-        record,
+    let req = EncodeRequest {
+        graph: input.graph,
+        ontology: input.ontology,
+        vector_properties: input.vector_properties,
         explicit_bodies,
-        ExistingMap::loaded(input.files),
-    ) {
+        existing: ExistingMap::loaded(input.files),
+    };
+    match encode_with(req, record) {
         Ok(encoded) => Ok(encoded),
         Err(Decline::Error(error)) => Err(error),
         Err(Decline::Fallback) => Err(Error::storage(
@@ -667,16 +682,17 @@ pub(super) fn encode_incremental(
     record: MarkdownRecord,
     explicit_bodies: Option<&MarkdownBodyProperties>,
 ) -> Result<IncrementalEncoded> {
-    match encode_with(
-        input.graph,
-        input.vector_properties,
-        record,
+    let req = EncodeRequest {
+        graph: input.graph,
+        ontology: input.ontology,
+        vector_properties: input.vector_properties,
         explicit_bodies,
-        ExistingMap::PathOnly {
+        existing: ExistingMap::PathOnly {
             files: input.existing,
             dirty_nodes: input.dirty_nodes,
         },
-    ) {
+    };
+    match encode_with(req, record) {
         Ok((patch, record)) => Ok(IncrementalEncoded::Encoded(Encoded {
             patch,
             state: record.into_state(),
@@ -715,4 +731,59 @@ fn changes_since_loaded(
     }
     append_removed(existing.keys().copied(), planned_paths, &mut changes);
     changes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regenerate_learned_ontology_label_folds_is_first_wins() {
+        let ontology = CodecOntology(serde_json::json!({
+            "schema": "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
+            "id": "test-ontology",
+            "version": "1",
+            "nodes": {
+                "person": {
+                    "labels": { "identifier": "person" },
+                    "properties": {
+                        "handle": { "type": "STRING", "key": true }
+                    }
+                }
+            }
+        }));
+        let nodes = vec![
+            EncodeNode {
+                id: 1,
+                key: None,
+                labels: vec!["Person".to_string()],
+                props: IndexMap::from([
+                    ("handle".to_string(), CypherValue::Str("ada".to_string())),
+                    ("name".to_string(), CypherValue::Str("Ada".to_string())),
+                ]),
+            },
+            EncodeNode {
+                id: 2,
+                key: None,
+                labels: vec!["person".to_string()],
+                props: IndexMap::from([
+                    ("handle".to_string(), CypherValue::Str("bob".to_string())),
+                    ("name".to_string(), CypherValue::Str("Bob".to_string())),
+                ]),
+            },
+        ];
+        let learned = regenerate_learned(
+            &LearnedSchema::default(),
+            &nodes,
+            &[],
+            &MarkdownBodyProperties::default(),
+            Some(&ontology),
+        )
+        .unwrap();
+        assert_eq!(
+            learned.keys.get("Person").map(String::as_str),
+            Some("handle")
+        );
+        assert_eq!(learned.keys.get("person").map(String::as_str), Some("name"));
+    }
 }

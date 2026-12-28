@@ -27,6 +27,11 @@ relate-wire = { workspace = true }
 [dev-dependencies]
 # The built-in markdown codec, served through the in-process loopback.
 relate-codec-markdown = { workspace = true }
+relate-core = { workspace = true }
+relate-engine-api = { workspace = true }
+relate-executor = { workspace = true }
+relate-storage-codec-structured = { path = "../../extensions/relate-storage-codec-structured" }
+relate-test-support = { workspace = true, features = ["folder_verify"] }
 serde_json = { workspace = true }
 
 [[bin]]

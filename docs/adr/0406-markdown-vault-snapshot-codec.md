@@ -3,7 +3,7 @@ type: adr
 area: engine
 claim: 9e072ad4a56b1918616b8915300e11c1a13ed0c9
 name: 0406-markdown-vault-snapshot-codec
-status: proposed
+status: accepted
 tags:
   - checkpoint
 title: Markdown vault snapshot codec — the database runs on a folder of markdown files
