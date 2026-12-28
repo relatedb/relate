@@ -235,8 +235,8 @@ has margin on both sides, and it is a threshold, never an equality (one
 meter cell moves by 11% between runs).
 
 - **Known uncharged**: `KNOWN_UNCHARGED`, each row with a ticket and a
-  reason: `ShortestPath` (REL8-4362), `IndexBuild` (REL8-4363),
-  `ListComprehension` (REL8-4364), `ReduceList` (REL8-4365). A ratchet that
+  reason: `IndexBuild` (REL8-4363) alone; `ShortestPath`, `ListComprehension`
+  and `ReduceList` were charged and left the list. A ratchet that
   only shrinks: a listed case that now meets the rule fails and names its
   ticket, so the fix PR removes the row; an unlisted Breaker that misses
   fails; adding a row is a regression, not a fix.
