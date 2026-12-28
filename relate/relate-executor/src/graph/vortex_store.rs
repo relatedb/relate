@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
+#[cfg(feature = "test-hooks")]
 use relate_core::atomic64::AtomicU64;
 use relate_core::{Error, NodeId, PropertyMap, Result, Value};
 use relate_names::PropKeyId;
