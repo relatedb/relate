@@ -1,6 +1,7 @@
 //! MATCH limit pushdown caps (DISTINCT/ORDERED), one-hop aggregate
 //! folding (ADR-0036), residual predicates, ordered-index property bound
-//! parsing ([`parse_property_bound`]), and liveness trimming.
+//! parsing ([`parse_property_bound`], [`parse_prefix_lower_bound`]), and
+//! liveness trimming.
 
 use relate_core::atomic64::AtomicU64;
 use std::collections::{BTreeMap, HashSet};
@@ -302,6 +303,38 @@ pub(super) fn parse_property_bound(
     let value = bound.seek_value(params)?;
     let start = OrderedWalkStart::from_bound(value, inclusive)?;
     Some((side, start))
+}
+
+/// Parse one `var.key STARTS WITH <string literal/parameter>` conjunct into
+/// the inclusive lower walk start its prefix implies (`var.key >= prefix`):
+/// a value that starts with `prefix` sorts at or after `prefix`, so an
+/// ascending ([`Extremum::Min`]) walk may begin at the prefix instead of the
+/// index's first key. The predicate itself stays a residual — the start only
+/// skips keys the predicate would reject anyway. `None` for any other shape,
+/// for an empty prefix (every string satisfies it, so no key is skippable),
+/// for a non-string value, and for the mirrored `literal STARTS WITH var.key`
+/// (`STARTS WITH` is operand-asymmetric, not a bound on `var.key`).
+pub(super) fn parse_prefix_lower_bound(
+    conjunct: &Expr,
+    var: &SmallName,
+    key: &SmallName,
+    params: &BTreeMap<String, Value>,
+) -> Option<OrderedWalkStart> {
+    let Expr::Binary {
+        op: BinaryOp::StartsWith,
+        left,
+        right,
+    } = conjunct
+    else {
+        return None;
+    };
+    if key_of(left, var)? != key {
+        return None;
+    }
+    let Value::String(prefix) = right.seek_value(params)? else {
+        return None;
+    };
+    (!prefix.is_empty()).then_some(OrderedWalkStart::Inclusive(Value::String(prefix)))
 }
 
 /// A validated `[lower, upper]` range window whose closed ends agree on one

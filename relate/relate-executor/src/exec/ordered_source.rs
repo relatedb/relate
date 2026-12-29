@@ -16,7 +16,9 @@ use super::expr_safety::is_bare_node_scan_of;
 use super::fold::RowFold;
 use super::order::resolve_page_bounds;
 use super::order_basis::OrderBasis;
-use super::pushdown::{flatten_and_owned, parse_property_bound, BoundSide, Residual};
+use super::pushdown::{
+    flatten_and_owned, parse_prefix_lower_bound, parse_property_bound, BoundSide, Residual,
+};
 use crate::graph::NEAREST_MAX_K;
 use crate::graph::{Extremum, OrderedPostedWalk, OrderedWalkStart};
 use crate::overlay::ExecGraph;
@@ -158,18 +160,30 @@ fn ordered_property_cursor(
     }
     let mut best = OrderedWalkStart::Open;
     for conjunct in conjuncts {
-        let Some((side, candidate)) = parse_property_bound(conjunct, var, key, params) else {
-            continue;
+        let candidate = match parse_property_bound(conjunct, var, key, params) {
+            Some((side, candidate)) => {
+                let applies = matches!(
+                    (direction, side),
+                    (_, BoundSide::Both)
+                        | (Extremum::Min, BoundSide::Lower)
+                        | (Extremum::Max, BoundSide::Upper)
+                );
+                if !applies {
+                    continue;
+                }
+                candidate
+            }
+            // A `STARTS WITH` prefix is an inclusive lower bound on the key
+            // (GitHub #2223): only an ascending walk starts at the low end,
+            // and the residual predicate still filters the keys it admits.
+            None if direction == Extremum::Min => {
+                let Some(candidate) = parse_prefix_lower_bound(conjunct, var, key, params) else {
+                    continue;
+                };
+                candidate
+            }
+            None => continue,
         };
-        let applies = matches!(
-            (direction, side),
-            (_, BoundSide::Both)
-                | (Extremum::Min, BoundSide::Lower)
-                | (Extremum::Max, BoundSide::Upper)
-        );
-        if !applies {
-            continue;
-        }
         let Some(merged) = best.tighter(candidate, direction) else {
             return OrderedWalkStart::Open;
         };
