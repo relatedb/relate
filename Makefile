@@ -804,7 +804,8 @@ test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-rel
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
 	test-makefile-targets test-premerge-check test-premerge-arms \
 	test-load-perf-scripts test-perf-det-scripts test-pr-classify test-pr-review-map \
-	test-unchecked-invariants-scripts test-overfit-scripts test-overfit-lane test-loadtest-pair-inputs test-ci-tool-scripts
+	test-unchecked-invariants-scripts test-overfit-scripts test-overfit-lane test-loadtest-pair-inputs \
+	test-ci-tool-scripts test-vortex-ab-scripts
 include mk/test-tools.mk
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 

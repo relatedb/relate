@@ -32,17 +32,22 @@ The protocol is paired and alternating:
    `execute_ms` from the CLI's `--timings` output across the seven runs (the
    single-read probes carry one sample per id). Each arm's nearest-rank median
    is the figure the report's plain ratio is taken between.
-6. **Peak RSS per probe.** Every probe process runs under `time(1)` when the
-   host has one with peak-RSS output (GNU `-v` on Linux, BSD `-l` on macOS;
-   `VORTEX_AB_TIME` names another binary). Each arm's median maximum resident
-   set is one row per probe, and a verdict line says whether the second arm
-   stayed at or below the first on every probe. The `tag` column makes the
-   comparison measure string memory, not per-node integers.
-7. **`agg_count_where` CPU over wall.** After the RSS table, one process per
-   arm runs 100 copies of the `agg_count_where` statement on a fresh copy,
-   timed by the same `time(1)`: CPU seconds (user+sys) divided by the
-   process's wall seconds, with the store-on verdict against **1.5** — the
-   pushed fold is expected to keep more than one core busy.
+6. **Peak RSS per probe.** Every probe process is one fresh child of
+   `scripts/vortex-ab-wait4.py`, which reads the child's own `os.wait4`
+   rusage: maximum resident set (KiB — `ru_maxrss` is bytes on macOS and
+   KiB on Linux, normalized), user and system CPU seconds, and wall seconds.
+   No `time(1)` flag decides whether the measurement happens: the hosted
+   Linux runner's `time(1)` has no `-v` output, and BSD's `-l` is not on
+   every host. Each arm's median maximum resident set is one row per probe,
+   and a `PASS`/`FAIL` line says whether the second arm stayed at or below
+   the first on every probe. The checkpoint carries the numeric `key`/`grp`
+   columns and the string-heavy `tag` column (about 60 bytes per row), so
+   the comparison covers numeric and string memory in one dataset.
+7. **`agg_count_where` CPU over wall.** After the RSS table, one fresh
+   process per arm runs 100 copies of the `agg_count_where` statement on a
+   fresh copy, measured by the same wrapper: CPU seconds (user+sys) divided
+   by the process's wall seconds, with the store-on `PASS`/`FAIL` against
+   **1.5** — the pushed fold is expected to keep more than one core busy.
 8. **Store-side read counters.** After the resource tables, one store-on run
    per probe reads the CLI's `vortex-counters {json}` stderr line
    (`RELATE_VORTEX_COUNTERS=1`): leaf-cache hits/misses/evictions, chunk
@@ -118,18 +123,31 @@ ratio is read beside the absolute cost it scales. The store-on run prints its
 store-side read counters per probe (leaf-cache hits/misses/evictions, chunk
 decodes, cursor-served vs typed-decoded single cells) after the ratio table.
 
-The resource rows are read the same way: a probe's peak RSS `pass` means the
-second arm stayed at or below the first on the same checkpoint (`over`
+The resource rows are read the same way: a probe's peak RSS `PASS` means the
+second arm stayed at or below the first on the same checkpoint (`FAIL`
 otherwise, and the verdict line names every probe over), and the
-`agg_count_where` store-on `cpu/wall` `pass` means user+sys over wall reached
+`agg_count_where` store-on `cpu/wall` `PASS` means user+sys over wall reached
 1.5.
 
 All of these are reporting rules, not gates (the sqlite-gate rule): a `slow`
-row or an `over` RSS row never changes the exit status. The script exits
+row or a `FAIL` RSS row never changes the exit status. The script exits
 non-zero only on something it cannot read back — a failed open, a probe pass
 whose `--timings` line count does not match its statements (a silently short
-distribution would make the median a lie), or a detected `time(1)` whose
-stats went missing.
+distribution would make the median a lie), or a wait4 stats file the wrapper
+could not write.
+
+### The node counts: 200,000 in the CI lane, 500,000 for the measurement
+
+The quiet-box measurement (`paired-ab-measure`) runs the harness at
+**500,000 nodes** — about 61 of the store's 8192-row groups — so a
+group-level regression cannot hide in a handful of groups at the probe sizes.
+The CI lane (`.github/workflows/vortex-ab.yml`) runs the same harness at
+**200,000 nodes**: still about 24 groups, past every group boundary the bars
+judge, while two cold release builds plus two sweeps plus the Pokec probes fit
+the job's 150-minute timeout. At 500,000 each sweep's checkpoint generation
+and per-run scan cost grow without changing which ratios the lane reports, so
+the lane's number is the one the recipe prints and the 500,000-node quiet-box
+run is the absolute figure.
 
 ## Running it
 
@@ -183,17 +201,20 @@ arms never share cargo artifacts; a fresh export is a full release build.
 | `CARGO_TARGET_DIR` | cargo's build output; the CLI is read from `<CARGO_TARGET_DIR>/release/relate` (default `<repo>/target`) |
 | `VORTEX_AB_MAIN_TARGET` | the `--against-main` ref build's cargo target dir (default `$TMPDIR/relate-vortex-ab/target-<ref>`) |
 | `VORTEX_AB_PROC_LOADAVG` | the load-average file the `sysctl` probe falls back to (default `/proc/loadavg`) |
-| `VORTEX_AB_TIME` | the `time(1)` binary probed for peak-RSS and CPU output (default `/usr/bin/time`); without `-v` or `-l` output the RSS and CPU/wall sections print a skip line |
 
 ## Output
 
-One row per probe on stdout: the probe's class, that class's bar, both arms'
-absolute `min` and `p50` `execute_ms`, the absolute per-statement delta, and
-the min and p50 ratios with verdicts. Column headers name the arms (`off_min`,
-`off_p50`, `on_min`, `on_p50` for the off/on mode; `main_*` and `off_*` for
-the parity mode).
+The report opens with what it measured: the checkpoint's node count and key
+kind, and — under `--against-main` — the ref commit the main-ref arm was
+built from. Then one row per probe on stdout: the probe's class, that class's
+bar, both arms' absolute `min` and `p50` `execute_ms`, the absolute
+per-statement delta, and the min and p50 ratios with verdicts. Column headers
+name the arms (`off_min`, `off_p50`, `on_min`, `on_p50` for the off/on mode;
+`main_*` and `off_*` for the parity mode).
 
 ```
+vortex-ab: dataset: nodes=200000, numeric key (--key-kind int) beside a string-heavy tag
+vortex-ab: against-main arm: origin/main @ 6fcf7d6ed0e2…
 probe              class             bar    off_min    off_p50    on_min    on_p50  delta_us     min       p50 verdict
 point_scattered    scattered_single 1.30     0.0410     0.0430    0.0500    0.0520    +9.0     1.220 pass  1.209 pass
 point_clustered    clustered_single 1.10     0.0300     0.0320    0.0330    0.0340    +2.0     1.100 pass  1.063 pass
@@ -207,21 +228,21 @@ Absolute `execute_ms` is the raw per-statement cost; the ratio is that cost
 scaled. The ratio is read against the class's bar: `store-on ÷ store-off`
 against 1.10 (1.30 for `scattered_single`), and `off ÷ main` against 1.05 under
 `--against-main`. After the ratio table, stdout carries the peak-RSS rows
-(median of the runs, kB) and their verdict line, then the CPU-over-wall rows
-and verdict, then the store-on read counters:
+(median of the runs, KiB) and their verdict, then the CPU-over-wall rows and
+verdict, then the store-on read counters:
 
 ```
-vortex-ab: peak RSS of the engine process per probe (median of 7 runs, kB)
+vortex-ab: peak RSS of the engine process per probe (median of 7 runs, KiB; nodes=200000, numeric key + string-heavy tag)
 probe                 off_rss_kb    on_rss_kb   ratio verdict
-point_scattered            93184        88640   0.951 pass
-whole_node                 99072        91216   0.921 pass
+point_scattered            93184        88640   0.951 PASS
+whole_node                 99072        91216   0.921 PASS
 ...
-vortex-ab: RSS verdict: store-on <= store-off on 38/38 probes
+vortex-ab: RSS verdict: store-on <= store-off on 38/38 probes: PASS
 vortex-ab: agg_count_where CPU over wall (user+sys / wall, 100 statements per process)
 arm           cpu_s   wall_s  cpu/wall
 store-off     0.610    0.640     0.953
 store-on      0.870    0.410     2.122
-vortex-ab: agg_count_where store-on cpu/wall: 2.122 (bar 1.5: pass)
+vortex-ab: agg_count_where store-on cpu/wall: 2.122 (bar 1.5: PASS)
 ```
 
 The counters table (one store-on run per probe):
