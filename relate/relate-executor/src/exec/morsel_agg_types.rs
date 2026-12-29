@@ -372,6 +372,10 @@ pub(crate) struct SeatPlan<F> {
     pub make: F,
 }
 
+/// One grouped seat table: the key-vector map, each entry carrying its
+/// group's key values beside its accumulators.
+pub(crate) type GroupedTable = IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>;
+
 /// The one group-opening policy for a grouped seat table (`TableStorage`'s
 /// `Grouped` shape): the scalar index for a single-key group, else the
 /// keyed map probe; a vacant key lands its charge and builds its seats.
@@ -380,7 +384,7 @@ pub(crate) struct SeatPlan<F> {
 /// key hands its buffer to the map and refills the scratch.
 #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
 pub(crate) fn open_group<F: FnOnce() -> Vec<AggAccum>>(
-    groups: &mut IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>,
+    groups: &mut GroupedTable,
     scalar_idx: Option<&mut SingleScalarIndex>,
     graph: &ExecGraph<'_>,
     retained: &mut RetainedTotal,
@@ -420,6 +424,32 @@ pub(crate) fn open_group<F: FnOnce() -> Vec<AggAccum>>(
         }
     }
     Ok(idx)
+}
+
+/// [`open_group`] entered by keys read in place from an encoded column: the
+/// single-key probe answers a hit without building an owned [`Value`], so a
+/// grouping key the store carries costs one probe per row, and only a
+/// vacant group materializes its key. The group-open policy stays
+/// [`open_group`]'s — this function only adds the borrowed entry.
+#[cfg(feature = "vortex-store")]
+pub(crate) fn open_group_ref<F: FnOnce() -> Vec<AggAccum>>(
+    groups: &mut GroupedTable,
+    scalar_idx: Option<&mut SingleScalarIndex>,
+    graph: &ExecGraph<'_>,
+    retained: &mut RetainedTotal,
+    key_vals: &[ValueRef<'_>],
+    keys_buf: &mut Vec<GroupKey>,
+    seats: SeatPlan<F>,
+) -> Result<usize> {
+    if let [val] = key_vals {
+        if let Some(sidx) = scalar_idx.as_deref() {
+            if let Some(idx) = sidx.get_ref(val) {
+                return Ok(idx);
+            }
+        }
+    }
+    let owned: Vec<Value> = key_vals.iter().map(ValueRef::to_owned).collect();
+    open_group(groups, scalar_idx, graph, retained, &owned, keys_buf, seats)
 }
 
 #[derive(Default)]

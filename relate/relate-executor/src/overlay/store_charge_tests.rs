@@ -80,6 +80,33 @@ fn a_batch_drain_charges_the_store_growth_once_engine_level() {
     assert_eq!(view.store_working_set_bytes(), 0);
 }
 
+/// The store outlives the statement, so a statement's first drain can open
+/// with a net eviction — an earlier statement's cache growth shrinking. That
+/// drain charges nothing (the term is floored at zero) and the statement's
+/// next growth charges from there, exactly as an eviction after a growth
+/// settles.
+#[test]
+fn a_statement_that_opens_on_an_eviction_charges_nothing() {
+    let graph = Graph::default();
+    let (store, attached) = scripted_store(-8192);
+    assert!(graph.attach_prop_store(attached));
+    let mut ledger = TokenLedger::unbounded();
+    let _guard = LedgerGuard::install(&mut ledger);
+    let view = ExecGraph::read(&graph);
+
+    view.charge_store_batch().unwrap();
+    assert_eq!(
+        view.store_working_set_bytes(),
+        0,
+        "a net eviction before the statement charged anything charges nothing"
+    );
+
+    // The same statement's later growth charges on its own.
+    store.pending_charge.store(1024, Ordering::Relaxed);
+    view.charge_store_batch().unwrap();
+    assert_eq!(view.store_working_set_bytes(), 1024);
+}
+
 /// No store, no term: the drain is a no-op and the statement reports zero,
 /// so a store-off statement's PROFILE carries no store working set.
 #[test]
