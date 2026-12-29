@@ -820,7 +820,7 @@ fn ids_seek_recognized(
 /// declines the seek the same way; the residual re-evaluates the predicate
 /// anyway — null matches nothing, any other non-list errors with
 /// InvalidArgumentType.
-fn in_list_ids(val: &Value, to_id: &IdConversion) -> Option<Vec<NodeId>> {
+pub(crate) fn in_list_ids(val: &Value, to_id: &IdConversion) -> Option<Vec<NodeId>> {
     let Value::List(xs) = val else {
         return None;
     };

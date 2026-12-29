@@ -25,7 +25,7 @@ use relate_names::SmallName;
 use crate::eval::eval_bound;
 use crate::graph::{NodeScanRange, DEFAULT_SCAN_CHUNK};
 use crate::overlay::ExecGraph;
-use crate::pattern_walk::{static_rel_type_ok, IdConversion, NodeReadView};
+use crate::pattern_walk::{in_list_ids, static_rel_type_ok, IdConversion, NodeReadView};
 use crate::redo::{IndexDetailSpec, IndexKindSpec};
 use crate::row::Row;
 use crate::store::RelTypes;
@@ -59,6 +59,40 @@ pub(crate) fn rel_seek_expr(
     // pairing the node-side seek recognizers read (`crate::eval::eval_bound`).
     let val = eval_bound(bound, graph, row, params)?;
     to_id.apply(&val)
+}
+
+/// The relationship-id **set** a conjunct names: `id(r) =/IN …` or
+/// `elementId(r) =/IN …`, mapped through the relationship namespace parser,
+/// deduped and sorted. The set twin of [`rel_seek_expr`] and the rel twin of
+/// the node ids recognizer (`pattern_walk`'s `ids_seek_expr`): it reads the
+/// same two-sided [`identity_comparison`](relate_ir::identity_comparison)
+/// shape and the same [`in_list_ids`] `IN`-tail (a null member dropped, a
+/// non-null unreadable member declining the whole seek), and only the
+/// `id()`/`elementId()` spellings — a bare `r` (the `Entity` form) is the
+/// row-binding path, not an id spelling. `Some(vec![])` is an exact empty
+/// answer (a `null` equality); `None` declines to the scan. The caller's
+/// residual re-evaluates the predicate either way, so the set only narrows
+/// the search, never the answer.
+pub(crate) fn rel_ids_seek_expr(
+    var: &SmallName,
+    expr: &Expr,
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    params: &BTreeMap<String, Value>,
+) -> Option<Vec<RelId>> {
+    let (form, bound, op) = relate_ir::identity_comparison(expr, var)?;
+    if form == IdentityForm::Entity {
+        return None;
+    }
+    let to_id = IdConversion::of(form, relate_core::parse_rel_element_id);
+    let val = eval_bound(bound, graph, row, params)?;
+    if op == BinaryOp::In {
+        return in_list_ids(&val, &to_id);
+    }
+    if val.is_null() {
+        return Some(Vec::new());
+    }
+    to_id.apply(&val).map(|id| vec![id])
 }
 
 /// Outcome of the shared LABS-161 seek decode ([`resolve_rel_seek`]),

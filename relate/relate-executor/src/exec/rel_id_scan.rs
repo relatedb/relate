@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
-use relate_core::{Result, Value};
+use relate_core::{RelId, Result, Value};
 use relate_ir::{
     where_cannot_fail_over_vars, Direction, Expr, NodePattern, PathPattern, RelPattern,
 };
@@ -39,7 +39,7 @@ use super::rider::BindingSink;
 /// reads to a tiny fixed slice instead of scanning a 1k block).
 const REL_ID_SCAN_CHUNK: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum RelIdScanMode {
     OrderedUnfiltered {
         direction: Extremum,
@@ -48,39 +48,54 @@ enum RelIdScanMode {
         direction: Extremum,
         bounds: Option<IdBounds>,
     },
+    /// A small `id(r)`/`elementId(r)` `IN`/`=` set paged in `id(r)` order:
+    /// visit the listed ids directly (already sorted and deduped) through the
+    /// same admission + paging sink the walk runs, instead of streaming the
+    /// whole relationship `IdVec`. The set is bounded by
+    /// `REL_ID_SCAN_CHUNK`; a larger or absent set keeps the walk.
+    Probe {
+        ids: Vec<RelId>,
+        descending: bool,
+        bounds: Option<IdBounds>,
+    },
     IdRange(IdBounds),
 }
 
 impl RelIdScanMode {
-    fn is_ordered(self) -> bool {
-        matches!(self, Self::OrderedUnfiltered { .. } | Self::Ordered { .. })
-    }
-
-    fn descending(self) -> bool {
+    fn is_ordered(&self) -> bool {
         matches!(
             self,
-            Self::OrderedUnfiltered {
-                direction: Extremum::Max
-            } | Self::Ordered {
-                direction: Extremum::Max,
-                ..
-            }
+            Self::OrderedUnfiltered { .. } | Self::Ordered { .. } | Self::Probe { .. }
         )
     }
 
-    fn bounds(self) -> Option<IdBounds> {
+    fn descending(&self) -> bool {
         match self {
-            Self::OrderedUnfiltered { .. } => None,
-            Self::Ordered { bounds, .. } => bounds,
-            Self::IdRange(bounds) => Some(bounds),
+            Self::OrderedUnfiltered {
+                direction: Extremum::Max,
+            }
+            | Self::Ordered {
+                direction: Extremum::Max,
+                ..
+            } => true,
+            Self::Probe { descending, .. } => *descending,
+            _ => false,
         }
     }
 
-    fn allows_dense_skip(self) -> bool {
+    fn bounds(&self) -> Option<IdBounds> {
+        match self {
+            Self::OrderedUnfiltered { .. } => None,
+            Self::Ordered { bounds, .. } | Self::Probe { bounds, .. } => *bounds,
+            Self::IdRange(bounds) => Some(*bounds),
+        }
+    }
+
+    fn allows_dense_skip(&self) -> bool {
         matches!(self, Self::OrderedUnfiltered { .. })
     }
 
-    fn scan_range(self, span: usize) -> NodeScanRange {
+    fn scan_range(&self, span: usize) -> NodeScanRange {
         match self.bounds() {
             Some(b) => b.to_scan_range(span),
             None => NodeScanRange {
@@ -247,6 +262,12 @@ fn resolve_plan<'a>(
                 .is_none_or(|(l, r)| l != r);
         if purely_unfiltered {
             RelIdScanMode::OrderedUnfiltered { direction }
+        } else if let Some(ids) = probe_ids(rvar, conjuncts, graph, row, params) {
+            RelIdScanMode::Probe {
+                ids,
+                descending: matches!(direction, Extremum::Max),
+                bounds,
+            }
         } else {
             RelIdScanMode::Ordered { direction, bounds }
         }
@@ -280,18 +301,10 @@ fn stream_plan(
 ) -> Result<()> {
     let graph = ctx.graph;
     let params = ctx.params;
-    let span = graph.base().rel_scan_span();
-    let mode = plan.mode;
+    let mode = plan.mode.clone();
     let descending = mode.descending();
     let ordered = mode.is_ordered();
     let bounds = mode.bounds();
-    let mut range = mode.scan_range(span);
-    if mode.allows_dense_skip() && used.len() == 0 {
-        if let Some(dense_span) = graph.exact_dense_rel_span() {
-            let jumped = sink.scan_caps().claim_dense_skip(dense_span);
-            range.skip_leading(jumped, descending);
-        }
-    }
 
     let ready = {
         let mut probe_row = row.clone();
@@ -314,10 +327,62 @@ fn stream_plan(
         .as_ref()
         .zip(plan.right_np.variable.as_ref())
         .is_some_and(|(l, r)| l == r);
-    let hop = RelHop {
-        pattern: plan.rp,
-        filter: plan.rel_filter,
+    // The streamed `IdVec` walk filters type during enumeration with
+    // `single_type_id`; the probe visits ids directly and must apply the
+    // static type check itself (the walk's per-id check is then redundant).
+    let check_static_type = match &mode {
+        RelIdScanMode::Probe { .. } => true,
+        _ => plan.single_type_id.is_none(),
     };
+    let cand = CandidateCtx {
+        graph,
+        plan,
+        residual,
+        row,
+        params,
+        hop: RelHop {
+            pattern: plan.rp,
+            filter: plan.rel_filter,
+        },
+        ready: &ready,
+        bounds,
+        left_same_as_right,
+        ordered,
+        check_static_type,
+    };
+
+    // The small id-set page: visit the listed relationships (already sorted
+    // and deduped) in `id(r)` order, reusing the walk's admission + paging.
+    if let RelIdScanMode::Probe {
+        ids, descending, ..
+    } = &mode
+    {
+        if *descending {
+            for &rid in ids.iter().rev() {
+                graph.cancel_tick()?;
+                if cand.offer(rid, used, sink)?.is_break() {
+                    break;
+                }
+            }
+        } else {
+            for &rid in ids.iter() {
+                graph.cancel_tick()?;
+                if cand.offer(rid, used, sink)?.is_break() {
+                    break;
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    let span = graph.base().rel_scan_span();
+    let mut range = mode.scan_range(span);
+    if mode.allows_dense_skip() && used.len() == 0 {
+        if let Some(dense_span) = graph.exact_dense_rel_span() {
+            let jumped = sink.scan_caps().claim_dense_skip(dense_span);
+            range.skip_leading(jumped, descending);
+        }
+    }
 
     graph.for_each_rel_chunk_in_range(
         range,
@@ -327,59 +392,131 @@ fn stream_plan(
         |chunk| {
             for &rid in chunk {
                 graph.cancel_tick()?;
-                if sink.halted() || (ordered && sink.scan_caps().order_saturated()) {
+                if cand.offer(rid, used, sink)?.is_break() {
                     return Ok(ControlFlow::Break(()));
-                }
-                if bounds.is_some_and(|b| !b.contains(rid)) || used.contains(rid) {
-                    continue;
-                }
-                if plan.single_type_id.is_none()
-                    && !static_rel_type_ok(graph, rid, &plan.rel_filter.types)
-                {
-                    continue;
-                }
-                if !rel_edge_ok(graph, rid, hop, row, params)? {
-                    continue;
-                }
-                let Some(rel) = graph.rel_stub(rid) else {
-                    continue;
-                };
-                count_hop_expands(1);
-                for (left_id, right_id) in
-                    super::rel_seek::oriented_pairs(plan.rp.direction, rel.start, rel.end).iter()
-                {
-                    if left_same_as_right && left_id != right_id {
-                        continue;
-                    }
-                    if !pattern_node_ok(graph, left_id, plan.left_np, row, params)?
-                        || !pattern_node_ok(graph, right_id, plan.right_np, row, params)?
-                    {
-                        continue;
-                    }
-                    let mut row2 = row.clone();
-                    if let Some(var) = plan.left_np.variable.as_ref() {
-                        row2.insert(var.to_string(), bind_node_stub(graph, left_id));
-                    }
-                    if let Some(var) = plan.rp.variable.as_ref() {
-                        row2.insert(var.to_string(), bind_rel_stub(graph, rid));
-                    }
-                    if let Some(var) = plan.right_np.variable.as_ref() {
-                        row2.insert(var.to_string(), bind_node_stub(graph, right_id));
-                    }
-                    if !conjuncts_hold_at(graph, &row2, &ready, params, residual.completion())? {
-                        continue;
-                    }
-                    let mut used2 = used.clone();
-                    used2.insert(rid);
-                    sink.offer(graph, row2, &used2)?;
-                    if sink.halted() || (ordered && sink.scan_caps().order_saturated()) {
-                        return Ok(ControlFlow::Break(()));
-                    }
                 }
             }
             Ok(ControlFlow::Continue(()))
         },
     )
+}
+
+/// The per-candidate admission + binding + paging shared by the streamed walk
+/// and the small id-set probe: one spelling of visibility / type / direction
+/// / endpoint / residual admission, so a probed id answers exactly as the same
+/// id walked would. Returns [`ControlFlow::Break`] once the sink halts or the
+/// ordered window saturates (the caller stops).
+struct CandidateCtx<'a, 'b> {
+    graph: &'a ExecGraph<'b>,
+    plan: &'a RelIdScanPlan<'a>,
+    residual: &'a Residual<'a>,
+    row: &'a Row,
+    params: &'a BTreeMap<String, Value>,
+    hop: RelHop<'a>,
+    ready: &'a [&'a Expr],
+    bounds: Option<IdBounds>,
+    left_same_as_right: bool,
+    ordered: bool,
+    /// Whether to apply the pattern's static type filter per id (the probe's
+    /// path, or a walk whose `single_type_id` did not pre-filter).
+    check_static_type: bool,
+}
+
+impl CandidateCtx<'_, '_> {
+    fn offer(
+        &self,
+        rid: RelId,
+        used: &UsedRels,
+        sink: &mut dyn BindingSink,
+    ) -> Result<ControlFlow<()>> {
+        let graph = self.graph;
+        if sink.halted() || (self.ordered && sink.scan_caps().order_saturated()) {
+            return Ok(ControlFlow::Break(()));
+        }
+        if self.bounds.is_some_and(|b| !b.contains(rid)) || used.contains(rid) {
+            return Ok(ControlFlow::Continue(()));
+        }
+        if self.check_static_type && !static_rel_type_ok(graph, rid, &self.plan.rel_filter.types) {
+            return Ok(ControlFlow::Continue(()));
+        }
+        if !rel_edge_ok(graph, rid, self.hop, self.row, self.params)? {
+            return Ok(ControlFlow::Continue(()));
+        }
+        let Some(rel) = graph.rel_stub(rid) else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        count_hop_expands(1);
+        let direction = self.plan.rp.direction;
+        for (left_id, right_id) in
+            super::rel_seek::oriented_pairs(direction, rel.start, rel.end).iter()
+        {
+            if self.left_same_as_right && left_id != right_id {
+                continue;
+            }
+            if !pattern_node_ok(graph, left_id, self.plan.left_np, self.row, self.params)?
+                || !pattern_node_ok(graph, right_id, self.plan.right_np, self.row, self.params)?
+            {
+                continue;
+            }
+            let mut row2 = self.row.clone();
+            if let Some(var) = self.plan.left_np.variable.as_ref() {
+                row2.insert(var.to_string(), bind_node_stub(graph, left_id));
+            }
+            if let Some(var) = self.plan.rp.variable.as_ref() {
+                row2.insert(var.to_string(), bind_rel_stub(graph, rid));
+            }
+            if let Some(var) = self.plan.right_np.variable.as_ref() {
+                row2.insert(var.to_string(), bind_node_stub(graph, right_id));
+            }
+            if !conjuncts_hold_at(
+                graph,
+                &row2,
+                self.ready,
+                self.params,
+                self.residual.completion(),
+            )? {
+                continue;
+            }
+            let mut used2 = used.clone();
+            used2.insert(rid);
+            sink.offer(graph, row2, &used2)?;
+            if sink.halted() || (self.ordered && sink.scan_caps().order_saturated()) {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+}
+
+/// The distinct relationship ids a small `id(r)`/`elementId(r)` equality or
+/// `IN`-list seek names, when their number fits `REL_ID_SCAN_CHUNK` — the
+/// bounded-cardinality decision the ordered scan reads before walking the
+/// relationship `IdVec`. A larger or absent set declines (the walk serves);
+/// when several conjuncts name a set, the smallest is probed (the residual
+/// filters the rest). A null member is already dropped and duplicates deduped
+/// by `rel_ids_seek_expr`, so the probe set is the listed relationships once
+/// each, in `id(r)` order.
+fn probe_ids(
+    rvar: &SmallName,
+    conjuncts: &[Expr],
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    params: &BTreeMap<String, Value>,
+) -> Option<Vec<RelId>> {
+    let mut best: Option<Vec<RelId>> = None;
+    for conjunct in conjuncts {
+        let Some(ids) = super::candidates::rel_ids_seek_expr(rvar, conjunct, graph, row, params)
+        else {
+            continue;
+        };
+        if ids.len() > REL_ID_SCAN_CHUNK {
+            continue;
+        }
+        if best.as_ref().is_none_or(|b| ids.len() < b.len()) {
+            best = Some(ids);
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -421,5 +558,26 @@ mod tests {
         assert!(!range.descending());
         assert!(range.bounds().is_some());
         assert!(!range.allows_dense_skip());
+
+        // A small id-set probe is an ordered page with no dense SKIP jump; its
+        // direction and bounds come from the page, and its sorted ids are what
+        // the probe visits.
+        let probe = RelIdScanMode::Probe {
+            ids: vec![3, 7],
+            descending: true,
+            bounds: None,
+        };
+        assert!(probe.is_ordered());
+        assert!(probe.descending());
+        assert!(probe.bounds().is_none());
+        assert!(!probe.allows_dense_skip());
+        assert_eq!(
+            probe,
+            RelIdScanMode::Probe {
+                ids: vec![3, 7],
+                descending: true,
+                bounds: None,
+            }
+        );
     }
 }
