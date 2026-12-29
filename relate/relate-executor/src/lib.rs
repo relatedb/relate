@@ -200,6 +200,17 @@ pub use graph::vortex_store::take_point_reads as take_vortex_point_reads;
 #[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
 #[doc(hidden)]
 pub use graph::vortex_store::take_cursor_hits as take_vortex_cursor_hits;
+// The chunk prefetch's materialized-id count, read by the facade's
+// differential tests to prove a one-row chunk builds no whole-node map (its
+// item read is the same single whole-node read).
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use overlay::take_prefetched_ids;
+// The blocking-runtime drives the store's cold chunk reads pay the release
+// seam, read by the differential tests to bound the per-call seam cost.
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+#[doc(hidden)]
+pub use graph::vortex_store::compat::take_block_ons;
 // The vector companion's served-search count (ADR-0424), read by the facade's
 // differential test to prove the companion side of the comparison ran.
 #[cfg(feature = "test-hooks")]

@@ -710,6 +710,13 @@ impl ColumnSource {
         group: usize,
         rows: &[usize],
     ) -> Result<Option<Vec<Option<Value>>>> {
+        // One row is the whole-node point read's shape: the single-cell body
+        // answers it without the rows/absolute/output buffers.
+        if let [row] = rows {
+            return Ok(self
+                .key_cell(parts, part, group, kid, key, *row)?
+                .map(|cell| vec![cell]));
+        }
         let table = part_table(&parts.tables, part)?;
         let Some(index) = table.column_index(key) else {
             return Ok(None);
@@ -730,7 +737,7 @@ impl ColumnSource {
         // inside its chunk, exactly as the encoded-array read takes it.
         let base = table.leaf_offset(index, group).unwrap_or(0);
         let absolute: Vec<usize> = rows.iter().map(|&row| base + row).collect();
-        let cells = table.cells_at(&array, &absolute)?;
+        let cells = table.probed_cells(&array, kid, &absolute)?;
         self.decoded_cells
             .fetch_add(cells.len() as u64, AtomicOrdering::Relaxed);
         Ok(Some(cells))

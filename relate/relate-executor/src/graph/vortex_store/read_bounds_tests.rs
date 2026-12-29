@@ -10,6 +10,7 @@
 
 use relate_core::Value;
 
+use super::row_group::{retained_probe_bound, retained_probes, take_probe_builds};
 use super::tests::{carried_kid, staged_store, table};
 use super::VortexStore;
 use crate::graph::PropStore;
@@ -252,5 +253,317 @@ fn a_batch_allocates_two_row_vectors_per_id_and_one_bucket_per_group() {
         spread_allocs - one_allocs <= 200,
         "the nine extra buckets cost {} allocations, never one per id",
         spread_allocs - one_allocs
+    );
+}
+
+/// A store of 1000 rows carrying three keys (`key`, `grp` and a string
+/// `tag`), sealed into `group_rows`-row groups — the whole-node probe's part
+/// shape.
+fn whole_node_store(group_rows: usize) -> VortexStore {
+    let ids: Vec<i64> = (0..1000).collect();
+    let key: Vec<Option<Value>> = ids.iter().map(|&id| Some(Value::Int(id * 3))).collect();
+    let grp: Vec<Option<Value>> = ids.iter().map(|&id| Some(Value::Int(id % 4))).collect();
+    let tag: Vec<Option<Value>> = ids
+        .iter()
+        .map(|&id| {
+            Some(Value::String(std::sync::Arc::from(
+                format!("item-{id}").as_str(),
+            )))
+        })
+        .collect();
+    staged_store(
+        1,
+        vec![table(
+            &ids,
+            &[("key", key), ("grp", grp), ("tag", tag)],
+            group_rows,
+        )],
+    )
+}
+
+/// The whole-node single-row read (the `properties(n)` point shape) costs one
+/// cell and one leaf chunk per carried key — never the group's row count —
+/// with no bucket map and no per-key column vectors, and a warm repeat is
+/// served from the bounded caches: no chunk decode, the three carried cells
+/// alone materialized, and no retained byte added however many times it
+/// repeats.
+#[test]
+fn a_single_row_whole_node_read_costs_its_keys_not_the_groups_rows() {
+    let store = whole_node_store(1000);
+    let source = &store.source;
+    let before = store.counters();
+    let typed = source.test_counts().typed_buffers;
+    let (maps, allocs, bytes) =
+        crate::test_support::allocations(|| store.node_maps(1, &[500]).unwrap());
+    let maps = maps.expect("the base snapshot answers the whole-node batch");
+    let map = maps[0].as_ref().expect("the row is held");
+    assert_eq!(map.len(), 3, "the carried keys, nothing else");
+    assert_eq!(
+        store.counters().decoded_cells - before.decoded_cells,
+        3,
+        "one cell per carried key"
+    );
+    assert_eq!(
+        store.counters().chunk_decodes - before.chunk_decodes,
+        3,
+        "one leaf chunk per carried key, never the group's rows"
+    );
+    assert_eq!(
+        source.test_counts().typed_buffers,
+        typed,
+        "the single-row read builds no typed group column"
+    );
+    assert_eq!(
+        store.counters().cursor_cells,
+        before.cursor_cells,
+        "the whole-node read is not a point read"
+    );
+    assert!(
+        allocs <= 105,
+        "a single-row whole-node read allocates {allocs} ({bytes} bytes): the \
+         three cells, their carried names, one map, and the retained probes \
+         (the earlier bucket path measured 111)"
+    );
+
+    // Two warm reads of the same group allocate the same, whatever id they
+    // name: the read's allocations follow the carried keys, not the store's
+    // row count.
+    let (_, first, _) = crate::test_support::allocations(|| store.node_maps(1, &[500]).unwrap());
+    let (maps, second, _) =
+        crate::test_support::allocations(|| store.node_maps(1, &[501]).unwrap());
+    assert_eq!(
+        maps.expect("the warm snapshot answers")[0]
+            .as_ref()
+            .expect("the row is held")
+            .len(),
+        3,
+        "the warm read answers the same carried keys"
+    );
+    assert_eq!(
+        first, second,
+        "two warm reads of one group allocate the same"
+    );
+
+    // A warm repeat decodes nothing and grows no cache.
+    let retained = store.retained_bytes();
+    let decodes = store.counters().chunk_decodes;
+    let cells = store.counters().decoded_cells;
+    for _ in 0..100 {
+        store
+            .node_maps(1, &[500])
+            .unwrap()
+            .expect("the warm repeat");
+    }
+    assert_eq!(
+        store.counters().chunk_decodes - decodes,
+        0,
+        "a warm repeated whole-node read decodes no chunk"
+    );
+    assert_eq!(
+        store.counters().decoded_cells - cells,
+        300,
+        "the warm repeat materializes the three carried cells alone"
+    );
+    assert_eq!(
+        store.retained_bytes(),
+        retained,
+        "repeated reads grow no cache: resident bytes are independent of the \
+         number of reads"
+    );
+}
+
+/// A group the block reader does not answer (its `tag` chunk is not one
+/// serialized array) falls back to the group's decoded typed column, built
+/// once per (group, key) and cached: the first read pays one typed buffer per
+/// such key, every later read of the group builds none and decodes no chunk.
+/// The two int keys keep their leaf chunks.
+#[test]
+fn a_single_row_whole_node_read_of_an_unblocked_group_builds_one_typed_buffer() {
+    let store = whole_node_store(100);
+    let source = &store.source;
+    let before = source.test_counts();
+    let (maps, _, _) = crate::test_support::allocations(|| store.node_maps(1, &[500]).unwrap());
+    let maps = maps.expect("the base snapshot answers the whole-node batch");
+    assert_eq!(maps[0].as_ref().expect("the row is held").len(), 3);
+    assert_eq!(
+        source.test_counts().typed_buffers - before.typed_buffers,
+        1,
+        "the unblocked tag chunk builds its group's typed column once"
+    );
+
+    let before = source.test_counts();
+    let decodes = store.counters().chunk_decodes;
+    store
+        .node_maps(1, &[501])
+        .unwrap()
+        .expect("the same group's other row");
+    assert_eq!(
+        (
+            source.test_counts().typed_buffers - before.typed_buffers,
+            store.counters().chunk_decodes - decodes,
+        ),
+        (0, 0),
+        "a later read of the same group builds no buffer and decodes no chunk"
+    );
+}
+
+/// A small contiguous whole-node batch inside one group takes the group's
+/// typed column — the shared contiguous-run policy ([`super::column_source`]'s
+/// `contiguous`) the scan gather and the pushed fold read alike, so the group
+/// is decoded once and later reads are free. The counts name the class's
+/// structural bound: three named rows build one typed buffer per carried key
+/// (the group's rows), and a warm repeat builds none — the per-class bar the
+/// owner decides between this amortised group decode and a per-cell read.
+#[test]
+fn a_small_contiguous_whole_node_batch_takes_the_group_typed_column() {
+    let store = whole_node_store(1000);
+    let source = &store.source;
+    let before = source.test_counts();
+    let cells = store.counters().decoded_cells;
+    let maps = store
+        .node_maps(1, &[500, 501, 502])
+        .unwrap()
+        .expect("the base snapshot answers the whole-node batch");
+    assert_eq!(maps.len(), 3);
+    assert!(maps
+        .iter()
+        .all(|map| map.as_ref().is_some_and(|map| map.len() == 3)));
+    assert_eq!(
+        source.test_counts().typed_buffers - before.typed_buffers,
+        3,
+        "one typed group column per carried key for the contiguous run"
+    );
+    assert_eq!(
+        store.counters().decoded_cells - cells,
+        0,
+        "the run's cells come from the typed buffers, not per-cell probes"
+    );
+
+    let before = source.test_counts();
+    store
+        .node_maps(1, &[500, 501, 502])
+        .unwrap()
+        .expect("the warm repeat");
+    assert_eq!(
+        (
+            source.test_counts().typed_buffers - before.typed_buffers,
+            source.test_counts().zone_decodes - before.zone_decodes,
+        ),
+        (0, 0),
+        "a warm repeat builds no buffer and decodes no zone"
+    );
+}
+
+/// One retained scalar probe serves every read of its chunk: a cold
+/// single-row whole-node read builds one probe per carried key, and a hundred
+/// warm repeats of the same group build none — the probe keeps the leaf
+/// chunk's decode state, so the per-call decode the old per-call probe paid
+/// is gone. The retained set stays bounded by the carried keys.
+#[test]
+fn a_repeated_single_row_read_reuses_one_scalar_probe_per_key() {
+    let store = whole_node_store(1000);
+    let _ = take_probe_builds();
+    store.node_maps(1, &[500]).unwrap().expect("cold");
+    assert_eq!(
+        take_probe_builds(),
+        3,
+        "one retained probe per carried key on the cold read"
+    );
+    assert_eq!(
+        retained_probes(),
+        3,
+        "the retained set is the carried keys, bounded"
+    );
+    let _ = take_probe_builds();
+    let _ = crate::graph::vortex_store::compat::take_block_ons();
+    for id in 500..600 {
+        store
+            .node_maps(1, &[id])
+            .unwrap()
+            .expect("the same group's warm reads");
+    }
+    assert_eq!(
+        take_probe_builds(),
+        0,
+        "a hundred warm reads of the same group build no probe"
+    );
+    assert_eq!(
+        crate::graph::vortex_store::compat::take_block_ons(),
+        0,
+        "a warm read drives the store runtime for no chunk"
+    );
+    assert_eq!(
+        retained_probes(),
+        3,
+        "the retained set does not grow with the reads"
+    );
+}
+
+/// The scattered named-row batch reads through the same retained probes: a
+/// three-row read of three keys builds three probes, and repeating it builds
+/// none, so a repeated batch statement re-decodes no chunk state.
+#[test]
+fn a_repeated_scattered_batch_reuses_its_scalar_probes() {
+    let store = whole_node_store(1000);
+    let ids = [500, 502, 504];
+    let _ = take_probe_builds();
+    store.node_maps(1, &ids).unwrap().expect("cold batch");
+    assert_eq!(
+        take_probe_builds(),
+        3,
+        "one retained probe per carried key on the cold batch"
+    );
+    let _ = take_probe_builds();
+    let cells = store.counters().decoded_cells;
+    store.node_maps(1, &ids).unwrap().expect("the warm batch");
+    assert_eq!(take_probe_builds(), 0, "the repeated batch builds no probe");
+    assert_eq!(
+        store.counters().decoded_cells - cells,
+        9,
+        "the repeated batch materializes its nine named cells alone"
+    );
+}
+
+/// The compatibility seam's per-call cost is one runtime drive per cold leaf
+/// chunk read and none from the retained probe: a cold single-row whole-node
+/// read drives the runtime once per carried key, and a warm repeat drives it
+/// zero times — the counted seam cost the cell counters cannot see.
+#[test]
+fn a_cold_single_row_read_drives_the_store_runtime_once_per_leaf_chunk() {
+    let store = whole_node_store(1000);
+    let _ = crate::graph::vortex_store::compat::take_block_ons();
+    store.node_maps(1, &[500]).unwrap().expect("cold");
+    assert_eq!(
+        crate::graph::vortex_store::compat::take_block_ons(),
+        3,
+        "one runtime drive per cold leaf chunk read"
+    );
+    store.node_maps(1, &[500]).unwrap().expect("warm");
+    assert_eq!(
+        crate::graph::vortex_store::compat::take_block_ons(),
+        0,
+        "the retained probe's warm read drives the runtime for no chunk"
+    );
+}
+
+/// The retained probe set never follows the number of chunks a thread reads:
+/// ten groups of three keys leave at most the bound retained, so a workload
+/// that walks every group pays the decode once per chunk and keeps one
+/// bounded set of decode states per thread.
+#[test]
+fn the_retained_probe_set_is_bounded_across_groups() {
+    let store = whole_node_store(100);
+    for group in 0..10i64 {
+        for offset in [1i64, 2, 3] {
+            store
+                .node_maps(1, &[group * 100 + offset])
+                .unwrap()
+                .expect("every group answers");
+        }
+    }
+    assert!(
+        retained_probes() <= retained_probe_bound(),
+        "the retained probe set is bounded, got {}",
+        retained_probes()
     );
 }

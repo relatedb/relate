@@ -39,6 +39,27 @@ pub(crate) trait StoreBlocking {
     fn handle(&self) -> Handle;
 }
 
+// The blocking-runtime drives since the last take — the `test-hooks` counter
+// proving what a store read pays the compatibility seam per call: one
+// `block_on` per cold chunk read, none from a warm or retained-probe read.
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static BLOCK_ONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) fn note_block_on() {
+    BLOCK_ONS.with(|drives| drives.set(drives.get() + 1));
+}
+
+/// The runtime drives since the last call — a test hook for the facade's
+/// differential tests.
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn take_block_ons() -> u64 {
+    BLOCK_ONS.with(|drives| drives.replace(0))
+}
+
 /// The comparison's truth array through the Vortex compare kernel — one
 /// spelling per release (see the module doc).
 pub(crate) fn compare(
@@ -119,6 +140,8 @@ mod release {
         where
             Fut: Future<Output = R>,
         {
+            #[cfg(any(test, feature = "test-hooks"))]
+            super::note_block_on();
             BlockingRuntime::block_on(self, fut)
         }
 
@@ -156,6 +179,8 @@ mod release {
         where
             Fut: Future<Output = R>,
         {
+            #[cfg(any(test, feature = "test-hooks"))]
+            super::note_block_on();
             drive(fut)
         }
 
