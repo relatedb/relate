@@ -32,15 +32,12 @@
 //!   a duplicate the mapping refuses by name.
 //! - Property `type` tokens map through
 //!   [`Neo4jType`](element::token_mapping), the one classification of
-//!   the closed 39-token enum: the predefined scalars and temporal
+//!   the closed 31-token enum: the predefined scalars and temporal
 //!   kinds map to the CIP-176 kind of the same name; `UUID` maps to
-//!   CIP-246 `UUID`; the narrow numerics `FLOAT32` and
-//!   `INTEGER8`/`INTEGER16`/`INTEGER32` widen to `FLOAT`/`INTEGER` for
-//!   scalars and lists — the property type constraint still holds for
-//!   narrower values — and keep their exact coordinate kinds inside
-//!   `VECTOR<…>`; `LIST<X>` becomes `LIST<X NOT NULL>` (stored
-//!   collections cannot hold nulls, so the inner type is a synonym, not
-//!   a strengthening); the six `VECTOR<…>` tokens map to their
+//!   CIP-246 `UUID`; `VECTOR<…>` keeps its exact coordinate kind
+//!   (including the 8/16/32-bit integers and `FLOAT32`); `LIST<X>`
+//!   becomes `LIST<X NOT NULL>` (stored collections cannot hold nulls,
+//!   so the inner type is a synonym, not a strengthening); the six `VECTOR<…>` tokens map to their
 //!   coordinate kind with the property's `dimension`. The enum is
 //!   `#[non_exhaustive]`: a token a later crate release adds is
 //!   classified unrepresentable by name — reported as skipped, `ANY NOT
@@ -48,7 +45,7 @@
 //! - A required property — the decode-expanded `must_exist` flag or an
 //!   explicit `EXISTS` constraint, both arriving as `EXISTS` entries —
 //!   declares its type `NOT NULL`; a required property whose type the
-//!   body cannot express (`ANY`, `LIST<ANY>`, a `VECTOR<…>` without a
+//!   body cannot express (`ANY`, a `VECTOR<…>` without a
 //!   dimension) still declares **`ANY NOT NULL`**, the graph-type
 //!   existence alias. An optional property of such a type declares
 //!   nothing, and either way the conversion reports it as skipped in
@@ -167,7 +164,7 @@ pub struct SkipReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SkipKind {
     /// A property type the graph-type body cannot express
-    /// (`ANY`, `LIST<ANY>`, a dimensionless `VECTOR<…>`).
+    /// (`ANY`, a dimensionless `VECTOR<…>`).
     NotRepresentableType,
     /// A descriptive member with no graph-type equivalent.
     NoEquivalent,
@@ -207,8 +204,8 @@ pub(crate) enum SkipFacet {
         property: SkippedProperty,
         member: &'static str,
     },
-    /// A property type the body cannot express — `ANY`, `LIST<ANY>`,
-    /// a dimensionless `VECTOR<…>`: the words name the form.
+    /// A property type the body cannot express — `ANY` or a
+    /// dimensionless `VECTOR<…>`: the words name the form.
     Unrepresentable {
         property: SkippedProperty,
         what: Cow<'static, str>,

@@ -50,7 +50,7 @@ fn build_codec_bin(package: &str, bin: &str) -> PathBuf {
 }
 
 const CSV_ONTOLOGY: &str = concat!(
-    "schema: https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json\n",
+    "schema: https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json\n",
     "version: \"1\"\n",
     "id: csv-cache-e2e\n",
     "nodes:\n",

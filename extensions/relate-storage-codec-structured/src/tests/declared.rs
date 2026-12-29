@@ -22,7 +22,7 @@ fn a_text_cell_parses_into_its_declared_type() {
     assert_eq!(text("ANY", "0012"), Ok(str("0012")));
     assert_eq!(text("STRING", "0012"), Ok(str("0012")));
     assert_eq!(text("INTEGER", "0012"), Ok(CypherValue::Int(12)));
-    assert_eq!(text("INTEGER16", "-3"), Ok(CypherValue::Int(-3)));
+    assert_eq!(text("INTEGER", "-3"), Ok(CypherValue::Int(-3)));
     assert_eq!(text("FLOAT", "2"), Ok(CypherValue::Float(2.0)));
     assert_eq!(text("BOOLEAN", "false"), Ok(CypherValue::Bool(false)));
     let date = text("DATE", "2024-03-01").unwrap();
@@ -51,7 +51,7 @@ fn a_text_cell_parses_into_its_declared_type() {
 
 #[test]
 fn only_strings_and_integers_key_a_node() {
-    for token in ["STRING", "INTEGER", "INTEGER8"] {
+    for token in ["STRING", "INTEGER"] {
         assert!(declared(token).key_kind().is_some(), "{token}");
     }
     for token in ["ANY", "FLOAT", "BOOLEAN", "DATE", "LIST<STRING>"] {

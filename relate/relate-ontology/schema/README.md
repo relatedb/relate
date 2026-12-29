@@ -1,25 +1,28 @@
 # Vendored Ontology Graph Spec files
 
-Pinned from `neo4j/ontology-graph-spec` tag `release-spec/v2.0.0` @
-`da981a8505a68d5949893ea5947cbf0e1b58bb7c` (the published 2.0.0, shipped
-as crate `ontology-graph-spec 2.0.0`). See ADR-0874 for the bump,
-ADR-0744 for the read-range gate and the library-as-engine swap, and
-ADR-0364/ADR-0227 §6 for the original vendoring decision.
+Pinned from the published crate `ontology-graph-spec 3.1.0` (upstream
+commit `ebbf589b997c2ce049f37b51ab7b672406345268`, the crate's recorded
+VCS revision). The pin is replaced in place by each released version
+(ADR-0874 for 2.0.0; the 3.1.0 bump is its own ADR), and the crate's
+embedded schema is the executed artifact (ADR-0744 §4).
 
 - `ontology-graph-spec.schema.json` — the JSON Schema (2020-12) for the
-  published Ontology Graph Spec 2.0.0; the delta against the 1.2.0 pin
-  (ADR-0874) is the removed property display `name`, the `tools`
-  extension and column-based mapping identification. Its `$id` is
-  `https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json`, the
+  published Ontology Graph Spec 3.1.0, byte-identical to the schema the
+  `ontology-graph-spec 3.1.0` crate embeds. The delta against the 2.0.0
+  pin is the removed property types `LIST<ANY>`, `FLOAT32`,
+  `LIST<FLOAT32>`, `INTEGER8`/`INTEGER16`/`INTEGER32` and their list
+  forms, the added `LIST<UUID>` (the closed `Neo4jType` vocabulary goes
+  from 39 to 31 tokens). Its `$id`
+  is `https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json`, the
   canonical URI of the latest released version — the one the root
   `schema` gate re-stamps accepted documents to; the gate accepts the
-  canonical URI of every released version (today 1.0.0, 1.1.0, 1.2.0 and
-  2.0.0, ADR-0744) and the validation always checks this schema's
-  shapes. The runtime copy the engine validates against is the one the
-  published `ontology-graph-spec` crate embeds (ADR-0744 §4) —
-  byte-identical to this file at the same release; this vendored copy is
-  the human-readable source and the fixture the schema-shape tests walk,
-  no longer the executed artifact.
+  canonical URI of every released version (today 1.0.0, 1.1.0, 1.2.0,
+  2.0.0, 3.0.0 and 3.1.0, ADR-0744) and the validation always checks
+  this schema's shapes, so a document of any stamp that names a removed
+  type token is refused. The runtime copy the engine validates against is
+  the one the published crate embeds — byte-identical to this file at the
+  same release; this vendored copy is the human-readable source and the
+  fixture the schema-shape tests walk, no longer the executed artifact.
 - `example.json` — a **Relate-authored** document in the 1.1.0 shape —
   deliberately so: it is the re-stamp path's fixture, and 1.1.0 remains
   in the accepted range (ADR-0874 §1) — used as a validation fixture in

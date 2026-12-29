@@ -740,7 +740,7 @@ mod tests {
     #[test]
     fn regenerate_learned_ontology_label_folds_is_first_wins() {
         let ontology = CodecOntology(serde_json::json!({
-            "schema": "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
+            "schema": "https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json",
             "id": "test-ontology",
             "version": "1",
             "nodes": {

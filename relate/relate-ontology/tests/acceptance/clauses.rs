@@ -207,7 +207,7 @@ fn neo4j_type_vocabulary_accepts_every_schema_token() {
     // source this compilation unit can read. The length pin catches a
     // schema bump that changes the vocabulary.
     let tokens = neo4j_type_tokens();
-    assert_eq!(tokens.len(), 39);
+    assert_eq!(tokens.len(), 31);
     for token in &tokens {
         let doc = parse_ontology_document(
             json_doc(&format!(
@@ -235,6 +235,16 @@ fn property_type_tokens_outside_the_closed_enum_fail() {
         "LOCALTIME",
         "LOCALDATETIME",
         "BYTES",
+        // The nine tokens spec 3.0.0 removed.
+        "LIST<ANY>",
+        "FLOAT32",
+        "LIST<FLOAT32>",
+        "INTEGER8",
+        "LIST<INTEGER8>",
+        "INTEGER16",
+        "LIST<INTEGER16>",
+        "INTEGER32",
+        "LIST<INTEGER32>",
         "string",
         "STRINGY",
         "INTEGER | FLOAT",
@@ -249,6 +259,26 @@ fn property_type_tokens_outside_the_closed_enum_fail() {
         assert!(
             text.contains("/nodes/N/properties/p/type"),
             "{token}: {text}"
+        );
+    }
+}
+
+/// The structural gate checks every document against the latest schema
+/// before decode, so a removed token is refused in an older-stamped
+/// document too — the library's decode-time migration of those tokens
+/// (`INTEGER32` to `INTEGER`, and so on) is never reached on this path.
+#[test]
+fn a_removed_type_token_is_refused_in_an_older_stamped_document() {
+    for removed in ["INTEGER32", "LIST<INTEGER8>", "FLOAT32", "LIST<ANY>"] {
+        let text = refused(&crate::support::json_doc_at(
+            "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
+            &format!(
+                ",\"nodes\":{{\"N\":{{\"label\":\"N\",\"properties\":{{\"p\":{{\"type\":\"{removed}\"}}}}}}}}"
+            ),
+        ));
+        assert!(
+            text.contains("/nodes/N/properties/p/type"),
+            "{removed}: {text}"
         );
     }
 }

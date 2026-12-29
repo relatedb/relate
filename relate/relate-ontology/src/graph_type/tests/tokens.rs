@@ -1,6 +1,6 @@
 //! The per-token property classification's tests (ADR-0667, on the
 //! published model since ADR-0744 §4): every token of the closed
-//! 39-token `Neo4jType` enum maps to a declaration or is reported
+//! 31-token `Neo4jType` enum maps to a declaration or is reported
 //! skipped, the untyped and dimensionless forms keep a requirement as
 //! `ANY NOT NULL`, vectors resolve their coordinate kinds and
 //! dimensions, and the empty resolved name never declares. Split from
@@ -70,22 +70,14 @@ fn expected_mapping(ty: Neo4jType) -> Expected {
     use Neo4jType as T;
     match ty {
         T::Any => Expected::Skipped("untyped property"),
-        T::ListAny => Expected::Skipped("untyped list property"),
         T::Boolean => Expected::Predefined(PredefinedKind::Boolean),
         T::ListBoolean => Expected::List(PredefinedKind::Boolean),
         T::Date => Expected::Predefined(PredefinedKind::Date),
         T::ListDate => Expected::List(PredefinedKind::Date),
         T::Duration => Expected::Predefined(PredefinedKind::Duration),
         T::ListDuration => Expected::List(PredefinedKind::Duration),
-        // The narrow numerics widen for scalars and lists (ADR-0667).
-        T::Float32 => Expected::Predefined(PredefinedKind::Float),
-        T::ListFloat32 => Expected::List(PredefinedKind::Float),
         T::Float => Expected::Predefined(PredefinedKind::Float),
         T::ListFloat => Expected::List(PredefinedKind::Float),
-        T::Integer8 | T::Integer16 | T::Integer32 => Expected::Predefined(PredefinedKind::Integer),
-        T::ListInteger8 | T::ListInteger16 | T::ListInteger32 => {
-            Expected::List(PredefinedKind::Integer)
-        }
         T::Integer => Expected::Predefined(PredefinedKind::Integer),
         T::ListInteger => Expected::List(PredefinedKind::Integer),
         T::LocalDatetime => Expected::Predefined(PredefinedKind::LocalDateTime),
@@ -107,6 +99,7 @@ fn expected_mapping(ty: Neo4jType) -> Expected {
         T::ZonedTime => Expected::Predefined(PredefinedKind::ZonedTime),
         T::ListZonedTime => Expected::List(PredefinedKind::ZonedTime),
         T::Uuid => Expected::Predefined(PredefinedKind::Uuid),
+        T::ListUuid => Expected::List(PredefinedKind::Uuid),
         // The published enum is `#[non_exhaustive]`: a token a later
         // release adds has no expected mapping yet — this test fails
         // first, so the token is classified deliberately.
@@ -138,15 +131,15 @@ fn expected_skips(what: &str) -> Vec<(String, Option<String>, String, String)> {
     skips
 }
 
-/// Every token of the closed 39-token `Neo4jType` enum, each mapped and
+/// Every token of the closed 31-token `Neo4jType` enum, each mapped and
 /// reported independently of `token_mapping`'s implementation.
 #[test]
 fn every_neo4j_token_maps_or_is_reported_skipped() {
     let tokens: Vec<Neo4jType> = crate::fixtures::schema_tokens("Neo4jType");
     assert_eq!(
         tokens.len(),
-        39,
-        "main's closed Neo4jType enum has 39 tokens"
+        31,
+        "the spec's closed Neo4jType enum has 31 tokens"
     );
     for ty in tokens {
         let mapping = to_graph_type_body(&token_doc(ty.as_str()))
@@ -191,7 +184,6 @@ fn untyped_and_required_properties() {
             "any": {"type": "ANY"},
             "required_any": {"type": "ANY", "must_exist": true},
             "required_misc": {"must_exist": true},
-            "required_list_any": {"type": "LIST<ANY>", "must_exist": true},
         }),
         json!({}),
     );
@@ -201,18 +193,11 @@ fn untyped_and_required_properties() {
         [
             not_null_property("required_any", PredefinedKind::Any),
             not_null_property("required_misc", PredefinedKind::Any),
-            not_null_property("required_list_any", PredefinedKind::Any),
         ]
     );
     assert_eq!(
         rendered(&mapping.skipped),
         [
-            row(
-                "N",
-                Some("required_list_any"),
-                "NOT_REPRESENTABLE_TYPE",
-                "untyped list property N.required_list_any (not representable)"
-            ),
             row(
                 "N",
                 Some("any"),

@@ -5,7 +5,7 @@
 //! The coverage follows the vendored schema clause by clause: the
 //! exact-URI gate, the closed root, node/labels/property/relationship
 //! entries, `RelationshipTarget`, the id-keyed constraint maps with the
-//! uppercase `type` enum, the closed 39-token `Neo4jType` vocabulary, the
+//! uppercase `type` enum, the closed 31-token `Neo4jType` vocabulary, the
 //! typed extension envelopes, the JSON/YAML round trips with key order
 //! preserved, the rejection of every pre-bump shape, and the ADR-0226
 //! graph-type derivation on spec-shape documents.

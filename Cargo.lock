@@ -2793,9 +2793,9 @@ dependencies = [
 
 [[package]]
 name = "ontology-graph-spec"
-version = "2.0.0"
+version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cb00aacbefc19bbf4b0f7921d5e67542e1c20a569bf6da61297bd05e9560659"
+checksum = "81489f4ae139bf984071fd40b5a8876613670d9a9d05060991913d5971e54628"
 dependencies = [
  "getrandom 0.3.4",
  "indexmap",
@@ -4937,7 +4937,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

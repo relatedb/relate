@@ -32,7 +32,7 @@ pub(super) enum TokenMapping {
     /// declaration boundary's policy, where the property's `dimension`
     /// is read.
     Vector(VectorCoordKind),
-    /// `ANY`, `LIST<ANY>`, and any token a later crate release adds:
+    /// `ANY`, and any token a later crate release adds:
     /// the document's claim is "unconstrained" (or not one the body
     /// knows), which no graph-type property type expresses. The
     /// carried words name the form in the skip report; the property is
@@ -50,27 +50,14 @@ pub(super) fn token_mapping(token: Neo4jType) -> TokenMapping {
     use Neo4jType as T;
     match token {
         T::Any => TokenMapping::Unrepresentable(Cow::Borrowed("untyped property")),
-        T::ListAny => TokenMapping::Unrepresentable(Cow::Borrowed("untyped list property")),
         T::Boolean => TokenMapping::Predefined(PredefinedKind::Boolean),
         T::ListBoolean => TokenMapping::List(PredefinedKind::Boolean),
         T::Date => TokenMapping::Predefined(PredefinedKind::Date),
         T::ListDate => TokenMapping::List(PredefinedKind::Date),
         T::Duration => TokenMapping::Predefined(PredefinedKind::Duration),
         T::ListDuration => TokenMapping::List(PredefinedKind::Duration),
-        // The narrow numerics widen for scalars and lists (ADR-0667):
-        // the property-type constraint still holds for narrower
-        // values, so the widening never asserts less than the
-        // document.
-        T::Float32 => TokenMapping::Predefined(PredefinedKind::Float),
-        T::ListFloat32 => TokenMapping::List(PredefinedKind::Float),
         T::Float => TokenMapping::Predefined(PredefinedKind::Float),
         T::ListFloat => TokenMapping::List(PredefinedKind::Float),
-        T::Integer8 | T::Integer16 | T::Integer32 => {
-            TokenMapping::Predefined(PredefinedKind::Integer)
-        }
-        T::ListInteger8 | T::ListInteger16 | T::ListInteger32 => {
-            TokenMapping::List(PredefinedKind::Integer)
-        }
         T::Integer => TokenMapping::Predefined(PredefinedKind::Integer),
         T::ListInteger => TokenMapping::List(PredefinedKind::Integer),
         T::LocalDatetime => TokenMapping::Predefined(PredefinedKind::LocalDateTime),
@@ -92,6 +79,7 @@ pub(super) fn token_mapping(token: Neo4jType) -> TokenMapping {
         T::ZonedTime => TokenMapping::Predefined(PredefinedKind::ZonedTime),
         T::ListZonedTime => TokenMapping::List(PredefinedKind::ZonedTime),
         T::Uuid => TokenMapping::Predefined(PredefinedKind::Uuid),
+        T::ListUuid => TokenMapping::List(PredefinedKind::Uuid),
         // A token a later crate release adds: visible, never silent.
         other => {
             TokenMapping::Unrepresentable(Cow::Owned(format!("property type '{}'", other.as_str())))

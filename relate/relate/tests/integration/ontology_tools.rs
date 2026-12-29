@@ -36,7 +36,7 @@ fn catalog_and_revision_track_set_and_drop_and_bind_params_end_to_end() {
         .unwrap();
 
     let doc = r#"{
-        "schema": "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
+        "schema": "https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json",
         "id": "people",
         "version": "1",
         "nodes": {
@@ -113,7 +113,7 @@ fn rejects_reserved_builtin_mcp_tool_names_before_commit() {
     for reserved in relate::RESERVED_PRODUCT_MCP_TOOL_NAMES {
         let doc = format!(
             r#"{{
-                "schema": "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
+                "schema": "https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json",
                 "id": "bad",
                 "version": "1",
                 "extensions": {{
@@ -151,7 +151,7 @@ fn set_emits_all_tool_lint_warnings_without_rejecting_valid_document() {
     let long_node = "N".repeat(55);
     let doc = format!(
         r#"{{
-            "schema": "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
+            "schema": "https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json",
             "id": "lints",
             "version": "1",
             "nodes": {{
@@ -300,7 +300,7 @@ fn ontology_tool_lint_flags_write_routed_read_queries() {
     let mut conn = db.connect().unwrap();
 
     let doc = r#"{
-        "schema": "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
+        "schema": "https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json",
         "id": "items",
         "version": "1",
         "nodes": {

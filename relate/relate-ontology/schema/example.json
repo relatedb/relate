@@ -231,23 +231,14 @@
       "description": "Every Neo4jType token of the closed enum.",
       "properties": {
         "any": { "type": "ANY" },
-        "list-any": { "type": "LIST<ANY>" },
         "boolean": { "type": "BOOLEAN" },
         "list-boolean": { "type": "LIST<BOOLEAN>" },
         "date": { "type": "DATE" },
         "list-date": { "type": "LIST<DATE>" },
         "duration": { "type": "DURATION" },
         "list-duration": { "type": "LIST<DURATION>" },
-        "float32": { "type": "FLOAT32" },
-        "list-float32": { "type": "LIST<FLOAT32>" },
         "float": { "type": "FLOAT" },
         "list-float": { "type": "LIST<FLOAT>" },
-        "integer8": { "type": "INTEGER8" },
-        "list-integer8": { "type": "LIST<INTEGER8>" },
-        "integer16": { "type": "INTEGER16" },
-        "list-integer16": { "type": "LIST<INTEGER16>" },
-        "integer32": { "type": "INTEGER32" },
-        "list-integer32": { "type": "LIST<INTEGER32>" },
         "integer": { "type": "INTEGER" },
         "list-integer": { "type": "LIST<INTEGER>" },
         "local-datetime": { "type": "LOCAL DATETIME" },
@@ -268,7 +259,8 @@
         "list-zoned-datetime": { "type": "LIST<ZONED DATETIME>" },
         "zoned-time": { "type": "ZONED TIME" },
         "list-zoned-time": { "type": "LIST<ZONED TIME>" },
-        "uuid": { "type": "UUID" }
+        "uuid": { "type": "UUID" },
+        "list-uuid": { "type": "LIST<UUID>" }
       },
       "extensions": {
         "custom": {

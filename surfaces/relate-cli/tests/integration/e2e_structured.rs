@@ -611,7 +611,7 @@ fn a_custom_structured_mapping_is_refused_with_a_pointer_to_the_spec_mappings() 
     write(
         db,
         "ontology.yaml",
-        r#"schema: https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json
+        r#"schema: https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json
 version: "1"
 id: old
 nodes:
