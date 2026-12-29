@@ -219,12 +219,14 @@ fn grouped_whole_column_aggregates_fold_per_group() {
     }
 }
 
-/// A row-count-only grouped fold reads no column: grouping by `id(n)` or by
-/// an expression over a second property answers from the caller's group slots
-/// alone (zero decoded cells, zero chunk decodes) and equals the store-off
-/// oracle.
+/// A row-count-only grouped fold over `id(n)` reads no column: it answers
+/// from the caller's group slots alone (zero decoded cells, zero chunk
+/// decodes). An expression key over a carried property is grouped by the
+/// store's encoded key column instead: the key column decodes once per
+/// touched row group, no per-row cell or cursor read is paid, and the
+/// answers equal the store-off oracle.
 #[test]
-fn row_count_only_grouped_aggregates_decode_nothing() {
+fn row_count_only_grouped_aggregates_decode_only_the_key_column() {
     let _exclusive = exclusive();
     let (_on_dir, on_db, _off_dir, off_db) = seed_nulls_and_absent_v();
     let mut on = on_db.connect().unwrap();
@@ -253,14 +255,44 @@ fn row_count_only_grouped_aggregates_decode_nothing() {
         "a row-count-only fold decodes no column"
     );
 
+    // The expression key over the carried property: the store groups by the
+    // encoded column's cells and the executor maps each distinct cell through
+    // the expression — no per-row key read, no per-row value.
+    let _ = relate_executor::take_store_folds();
+    let _ = relate_executor::take_column_fold_answers();
+    let _ = relate_executor::take_vortex_point_reads();
+    let _ = relate_executor::take_vortex_cursor_hits();
+    let before = counters(&on_db);
     let statement = "MATCH (n:W) RETURN n.g % 2 AS b, count(n) AS c ORDER BY b";
     assert_eq!(
         rows_with(&mut on, statement, &params),
         rows_with(&mut off, statement, &params)
     );
+    let after = counters(&on_db);
     assert!(
-        relate_executor::take_store_folds() > 0,
-        "the expression-grouped count never reached the store fold"
+        relate_executor::take_column_fold_answers() > 0,
+        "the expression-grouped count never reached the carried-column fold"
+    );
+    assert_eq!(
+        relate_executor::take_vortex_point_reads(),
+        0,
+        "the expression key reads no store point cell"
+    );
+    assert_eq!(
+        relate_executor::take_vortex_cursor_hits(),
+        0,
+        "the expression key reads no cursor cell"
+    );
+    assert_eq!(
+        after.decoded_cells - before.decoded_cells,
+        0,
+        "no per-cell row value is materialized for the key"
+    );
+    // Eight 8-row groups: the key column decodes once per touched group.
+    assert!(
+        after.chunk_decodes - before.chunk_decodes <= 8,
+        "one key-column decode per touched row group, got {}",
+        after.chunk_decodes - before.chunk_decodes
     );
 }
 

@@ -16,6 +16,8 @@
 mod aggregate_pushdown;
 #[path = "vortex_store_parity/batch_projection.rs"]
 mod batch_projection;
+#[path = "vortex_store_parity/column_key_fold.rs"]
+mod column_key_fold;
 #[path = "vortex_store_parity/key_count_aggregates.rs"]
 mod key_count_aggregates;
 #[path = "vortex_store_parity/plan_shape.rs"]

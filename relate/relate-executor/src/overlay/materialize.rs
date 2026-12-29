@@ -23,8 +23,10 @@ use super::ExecGraph;
 /// never write.
 ///
 /// The cache also carries the batch's whole-node reads ([`Self::prefetch_nodes`]):
-/// one `nodes_batch` for every node id the batch returns, so the per-value
-/// walk reads a refreshed node instead of a single-id batch read per row.
+/// with a store serving the statement, one `nodes_batch` for every node id
+/// the batch returns, so the per-value walk reads a refreshed node instead of
+/// a whole-node read per row. Store-off declines the prefetch — the compact
+/// records answer the per-row read directly.
 #[derive(Default)]
 pub(crate) struct MaterializeCache {
     seen: HashMap<usize, (Value, Option<Value>)>,
@@ -70,15 +72,26 @@ impl MaterializeCache {
         self.walked
     }
 
+    /// Whether the batch prefetch applies to this statement: an attached
+    /// store serves it, so one whole-node batch read replaces the per-row
+    /// refresh. Without a store the compact records answer the per-row read
+    /// directly, and a batch map would only add its buffer to the same reads
+    /// — the store-off arm keeps the plain per-row refresh. One policy for
+    /// the prefetch and the id collection the callers run for it.
+    pub(crate) fn prefetch_applies(graph: &ExecGraph<'_>) -> bool {
+        graph.resolved_store().is_some()
+    }
+
     /// Refresh every node in `ids` with one whole-node batch read
     /// ([`ExecGraph::nodes_batch`]), so the projection's per-value walk reads
-    /// the refreshed node from the cache instead of a single-id batch read per
+    /// the refreshed node from the cache instead of a whole-node read per
     /// row. An id the store does not answer keeps its original value (absent
-    /// from the map). One prefetch serves the batch; a later batch re-prefetches.
+    /// from the map). One prefetch serves the batch; a later batch
+    /// re-prefetches. Store-off declines — [`Self::prefetch_applies`].
     pub(crate) fn prefetch_nodes(&mut self, graph: &ExecGraph<'_>, ids: &[NodeId]) -> Result<()> {
-        self.nodes_ready = true;
+        self.nodes_ready = false;
         self.nodes.clear();
-        if ids.is_empty() {
+        if ids.is_empty() || !Self::prefetch_applies(graph) {
             return Ok(());
         }
         let nodes = graph.nodes_batch(ids)?;
@@ -87,22 +100,18 @@ impl MaterializeCache {
                 self.nodes.insert(*id, Value::from_node(node));
             }
         }
+        self.nodes_ready = true;
         Ok(())
     }
 
     /// The refreshed node at `id`, or `None` when no refreshed value exists
-    /// (the walk keeps the original): the prefetched batch's node, else a
-    /// single-id batch read for an unprefetched cache.
+    /// (the walk keeps the original): the prefetched batch's node, else the
+    /// plain per-row node read the store-free engine runs.
     fn refreshed_node(&self, graph: &ExecGraph<'_>, id: NodeId) -> Result<Option<Value>> {
         if self.nodes_ready {
             return Ok(self.nodes.get(&id).cloned());
         }
-        Ok(graph
-            .nodes_batch(std::slice::from_ref(&id))?
-            .into_iter()
-            .next()
-            .flatten()
-            .map(Value::from_node))
+        Ok(graph.node(id).map(Value::from_node))
     }
 }
 

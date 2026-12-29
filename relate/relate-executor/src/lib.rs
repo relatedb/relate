@@ -168,12 +168,23 @@ pub use overlay::poll_gap::{
 pub use graph::take_store_fold_threads;
 #[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
 pub use graph::take_store_folds;
+// The largest column-keyed fold bucket table, read by the facade's
+// differential tests to prove the map is bounded by the batch, never the
+// statement's distinct-key count.
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+#[doc(hidden)]
+pub use graph::{take_keyed_buckets_max, take_keyed_fold_ids_max};
 // The 0-hop grouped lane's store-read key-column count, read by the facade's
 // differential tests to prove a carried grouping key took the batch column
 // path (ADR-1065), never a per-row point read.
 #[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
 #[doc(hidden)]
 pub use exec::take_grouped_key_column_reads;
+// The carried-column key fold's distinct-cell answers, key evaluations and
+// ADR-1010 off switch, read by the facade's differential tests.
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+#[doc(hidden)]
+pub use exec::{set_column_fold_enabled, take_column_fold_answers, take_column_fold_key_evals};
 #[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
 #[doc(hidden)]
 pub use graph::with_column_group_rows;
@@ -206,6 +217,12 @@ pub use graph::vortex_store::take_cursor_hits as take_vortex_cursor_hits;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use overlay::take_prefetched_ids;
+// The statement's whole-node batch reads, read by the facade's differential
+// tests to prove the store-off refresh reads each row's node directly (no
+// batch read on the same compact records).
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use overlay::take_nodes_batch_reads;
 // The blocking-runtime drives the store's cold chunk reads pay the release
 // seam, read by the differential tests to bound the per-call seam cost.
 #[cfg(all(feature = "vortex-store", feature = "test-hooks"))]

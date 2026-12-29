@@ -135,6 +135,13 @@ mod morsel_agg_store_fold;
 // tests read it to prove a carried grouping key took the batch column path.
 #[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
 pub use morsel_agg_store_fold::take_grouped_key_column_reads;
+// The carried-column key fold's engagement and off switch: the facade's
+// differential tests count its distinct-cell answers and key evaluations,
+// and run the general path over the same rows (ADR-1010).
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+pub use morsel_agg_store_fold::{
+    set_column_fold_enabled, take_column_fold_answers, take_column_fold_key_evals,
+};
 mod morsel_agg_top_k;
 mod morsel_agg_types;
 mod morsel_agg_varlen;

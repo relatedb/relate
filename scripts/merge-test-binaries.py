@@ -143,6 +143,10 @@ KEEP_ALWAYS = {
         "file would race every sibling filtered search in the shared binary "
         "— the vector_companion_default shape, a reason no text scan can "
         "see",
+        "whole_node_refresh_batch": "reads the process-wide whole-node "
+        "batch-read counter, which a sibling's batched refresh in a shared "
+        "binary would bump between its reset and its read — a reason no "
+        "text scan can see",
     },
 }
 

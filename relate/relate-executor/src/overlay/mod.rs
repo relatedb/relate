@@ -874,6 +874,8 @@ pub(crate) use cancel::CANCEL_SAMPLE_INTERVAL;
 pub(crate) use catalog::CapturedSchema;
 pub(crate) use materialize::MaterializeCache;
 #[cfg(feature = "test-hooks")]
+pub use reads::take_nodes_batch_reads;
+#[cfg(feature = "test-hooks")]
 pub use reads::take_prefetched_ids;
 pub(crate) use reads::LiveLabels;
 pub(crate) use reads::ScanNode;

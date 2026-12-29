@@ -178,6 +178,90 @@ pub(super) fn column_keyed(keys: &[ZeroHopOperand<'_>]) -> bool {
     !keys.is_empty() && keys.iter().all(|key| key.key_prop().is_some())
 }
 
+/// How the executor maps one carried-column cell the store answered to the
+/// group's Cypher key: the property itself, its literal `substring`, or an
+/// expression whose only reads of the scanned variable are properties of
+/// that same column.
+#[cfg(feature = "vortex-store")]
+pub(super) enum ColumnKey<'a> {
+    Prop,
+    Substring { start: usize, len: Option<usize> },
+    Expr(&'a Expr),
+}
+
+/// One grouping key's carried column, when the store can group by its
+/// encoded cells: a bare property, its literal `substring`, or a
+/// single-property expression over the scanned variable. Every other key
+/// shape (`id(n)`, `labels(n)`, a multi-property expression, multiple keys)
+/// stays on the store's dense/value folds or the lane's per-row reads.
+#[cfg(feature = "vortex-store")]
+pub(super) fn column_key<'a>(
+    keys: &'a [ZeroHopOperand<'a>],
+    var: Option<&SmallName>,
+) -> Option<(NamedToken<PropKeyId>, ColumnKey<'a>)> {
+    let [key] = keys else {
+        return None;
+    };
+    match key {
+        ZeroHopOperand::Prop(prop) => Some((prop.clone(), ColumnKey::Prop)),
+        ZeroHopOperand::Substring {
+            prop, start, len, ..
+        } => Some((
+            prop.clone(),
+            ColumnKey::Substring {
+                start: *start,
+                len: *len,
+            },
+        )),
+        ZeroHopOperand::Expr(expr) => {
+            single_property_expr(expr, var?).map(|prop| (prop, ColumnKey::Expr(expr)))
+        }
+        ZeroHopOperand::Star
+        | ZeroHopOperand::Node
+        | ZeroHopOperand::NodeId
+        | ZeroHopOperand::KeysCount { .. } => None,
+    }
+}
+
+/// The one property `expr` reads off `var` when every use of `var` in the
+/// expression is a property access of that same key: the executor evaluates
+/// such a key from a single answered cell (the cell as the variable's only
+/// property), exactly as the row evaluator would read it.
+#[cfg(feature = "vortex-store")]
+fn single_property_expr(expr: &Expr, var: &SmallName) -> Option<NamedToken<PropKeyId>> {
+    if relate_ir::single_var_of(expr)? != *var {
+        return None;
+    }
+    let mut variable_uses = 0usize;
+    let mut property_uses = 0usize;
+    let mut prop: Option<NamedToken<PropKeyId>> = None;
+    let mut distinct_keys = false;
+    expr.visit(&mut |node| {
+        if let Expr::Variable(name) = node {
+            if name == var {
+                variable_uses += 1;
+            }
+        }
+        if let Some((owner, token)) = var_prop_named(node) {
+            if owner == var {
+                property_uses += 1;
+                match &prop {
+                    None => prop = Some(token),
+                    Some(seen) if *seen == token => {}
+                    Some(_) => distinct_keys = true,
+                }
+            }
+        }
+    });
+    // Every use of `var` is one of the property accesses, all reading the
+    // same key: a bare `var` (e.g. `toString(n)`), a dynamic property or a
+    // second key declines.
+    if distinct_keys || property_uses == 0 || variable_uses != property_uses {
+        return None;
+    }
+    prop
+}
+
 pub(super) fn classify_zero_hop_agg<'a>(
     expr: &'a Expr,
     var: Option<&SmallName>,
