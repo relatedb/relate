@@ -4,6 +4,8 @@
 use std::collections::HashSet;
 
 use relate_catalog::{ConstraintDef, IndexDef};
+#[cfg(feature = "vortex-store")]
+use relate_core::Error;
 use relate_core::{Node, NodeId, RelId, Relationship, Result};
 use relate_model::{Constraint, EntityKind};
 
@@ -120,8 +122,18 @@ pub trait GraphImport: GraphExport + Sync {
     #[doc(hidden)]
     fn import_node_part(
         &self,
-        batches: &mut dyn Iterator<Item = Result<arrow::record_batch::RecordBatch>>,
-    ) -> Result<()>;
+        _batches: &mut dyn Iterator<Item = Result<arrow::record_batch::RecordBatch>>,
+    ) -> Result<()> {
+        // The loader only takes this path when a columnar store is attached,
+        // and attaching one needs relate-executor's own `vortex-store`
+        // feature — a build that unified this trait's feature without it has
+        // no store to import into. The default keeps that build compiling
+        // (a dependent's feature unification is not this crate's to control)
+        // and answers the impossibility as a typed error, never a panic.
+        Err(Error::internal(
+            "this engine build has no columnar store to import a node part into",
+        ))
+    }
     /// Relationship sibling of [`Self::load_checkpoint_nodes`], with the
     /// same id obligation over a row's id and both endpoints.
     fn load_checkpoint_rels(&self, rels: &[Relationship]) -> Result<()>;

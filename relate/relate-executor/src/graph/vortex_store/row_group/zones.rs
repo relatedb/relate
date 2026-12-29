@@ -15,11 +15,11 @@ use vortex::array::arrays::struct_::{Struct, StructArrayExt};
 use vortex::array::{MaskFuture, VortexSessionExecute};
 use vortex::arrow::ExecuteArrowExt;
 use vortex::file::VortexFile;
-use vortex::io::runtime::BlockingRuntime;
 use vortex::layout::layouts::zoned::Zoned;
 use vortex::layout::LayoutReaderContext;
 use vortex::session::VortexSession;
 
+use super::super::compat::StoreBlocking;
 use super::super::vortex_error;
 use super::GroupZone;
 
@@ -85,7 +85,7 @@ fn arrow_zone_value(array: &dyn Array, row: usize) -> Result<Option<Value>> {
 /// max and null_count cells, one row per row group. It walks to the column's
 /// `Zoned` layout (slot 1 is the zone table, slot 0 the data), projects it,
 /// and decodes the small zone struct — no data chunk is touched.
-pub(super) fn group_stats<R: BlockingRuntime>(
+pub(super) fn group_stats<R: StoreBlocking>(
     rt: &R,
     vfile: &VortexFile,
     column: &str,

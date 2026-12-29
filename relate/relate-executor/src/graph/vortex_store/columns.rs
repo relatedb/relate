@@ -6,12 +6,12 @@
 
 use relate_core::{Error, Result};
 
+use super::compat::StoreBlocking;
 use super::vortex_error;
 use vortex::array::arrays::struct_::{Struct, StructArrayExt};
 use vortex::array::ArrayRef;
 use vortex::expr::BoundExpression;
 use vortex::file::VortexFile;
-use vortex::io::runtime::BlockingRuntime;
 
 /// Bind `name`'s single-column projection against the file's dtype and
 /// optimize it: the prepared projection every read of that column scans
@@ -30,7 +30,7 @@ pub(super) fn bind_column(vfile: &VortexFile, name: &str) -> Result<BoundExpress
 /// (ADR-1065): `None` reads the whole column. A failure is a typed storage
 /// error — the caller either propagates it or declines the read; nothing
 /// here panics on the user read path.
-pub(super) fn projected_in<R: BlockingRuntime>(
+pub(super) fn projected_in<R: StoreBlocking>(
     rt: &R,
     vfile: &VortexFile,
     projection: &BoundExpression,
