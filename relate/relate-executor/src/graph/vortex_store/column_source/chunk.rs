@@ -41,6 +41,45 @@ impl ColumnSource {
         self.gather_column(ids, GroupColumn::Key(kid, key))
     }
 
+    /// One promoted key's single cell at `row` (group-relative): the
+    /// whole-node single-row read's cell, with no `rows`/output buffer and one
+    /// leaf chunk decode per touched `(part, group, key)` — a repeated read of
+    /// the chunk reuses its retained scalar probe. The block reader answers
+    /// the group's serialized chunk; a chunk it does not hold (a dictionary's
+    /// separate leaves) falls back to the decoded group column. `Ok(None)`
+    /// when the part does not carry the column.
+    pub(in crate::graph::vortex_store) fn key_cell(
+        &self,
+        parts: &Parts,
+        part: usize,
+        group: usize,
+        kid: u32,
+        key: &str,
+        row: usize,
+    ) -> Result<Option<Option<Value>>> {
+        let table = part_table(&parts.tables, part)?;
+        let Some(index) = table.column_index(key) else {
+            return Ok(None);
+        };
+        let Some(array) = self.block_array(parts, index, part, group)? else {
+            let Some(column) = self.key_column_in(parts, part, kid, key, group)? else {
+                return Ok(None);
+            };
+            return Ok(Some(super::present(column.value_at(row))));
+        };
+        // The leaf the block reader answered is the one that places the group
+        // inside its chunk, exactly as the encoded-array read takes it.
+        let base = table.leaf_offset(index, group).unwrap_or(0);
+        self.decoded_cells
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let cell = table
+            .probed_cells(&array, kid, &[base + row])?
+            .into_iter()
+            .next()
+            .expect("the requested row answers one cell");
+        Ok(Some(cell))
+    }
+
     /// One promoted key's cells for `ids` in order — the values-only batch
     /// read (`PropStore::slice`, the aggregate, projection, `ORDER BY`,
     /// grouping-key and row-fill shape). A contiguous run per touched group

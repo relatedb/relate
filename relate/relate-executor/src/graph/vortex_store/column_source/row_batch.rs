@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use relate_core::{Error, NodeId, PropertyMap, Result, Value};
 
-use super::{ColumnSource, GroupColumn, RequestedKey};
+use super::{group_in, part_table, ColumnSource, GroupColumn, RequestedKey};
 
 impl ColumnSource {
     /// Each id's every requested cell, from each touched row group's chunk
@@ -76,6 +76,32 @@ impl ColumnSource {
         }
         let parts = self.snapshot();
         let mut out: Vec<Option<PropertyMap>> = (0..ids.len()).map(|_| None).collect();
+        // The single-row read (the `properties(n)` point shape) takes no
+        // bucket map or per-key column vectors: one locate, each carried key's
+        // one cell, the map built straight from them.
+        if let [id] = ids {
+            let Some((part, group)) = group_in(&parts.tables, *id) else {
+                return Ok(Some(out));
+            };
+            let meta = part_table(&parts.tables, part)?
+                .groups()
+                .get(group)
+                .copied()
+                .ok_or_else(|| Error::storage(format!("row group {group} is out of range")))?;
+            let Some(row) = self.row_in(&parts, part, group, &meta, *id)? else {
+                return Ok(Some(out));
+            };
+            let mut entries: Vec<(String, Value)> = Vec::with_capacity(carried.len());
+            for (kid, name) in carried {
+                match self.key_cell(&parts, part, group, *kid, name, row)? {
+                    Some(Some(value)) => entries.push((name.to_string(), value)),
+                    Some(None) => {}
+                    None => return Ok(None),
+                }
+            }
+            out[0] = Some(PropertyMap::from_entries(entries));
+            return Ok(Some(out));
+        }
         let located = self.locate(&parts, ids)?;
         for ((part, group), mut members) in super::bucket_rows(&located, 0..ids.len()) {
             members.sort_unstable_by_key(|&(_, row)| row);

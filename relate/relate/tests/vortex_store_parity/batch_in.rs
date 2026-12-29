@@ -583,3 +583,45 @@ fn store_on_whole_node_batch_materializes_only_the_requested_cells() {
         "one materialized cell per (requested id, carried key)"
     );
 }
+
+/// One id's whole node is one whole-node store read: one leaf chunk and one
+/// materialized cell per carried key, no store point cell, and no chunk
+/// prefetch map — the `properties(n)` point statement's per-row read is that
+/// same single read, so a one-row chunk materializes the node once instead of
+/// building a one-entry map beside it.
+#[test]
+fn store_on_single_id_whole_node_read_takes_no_prefetch_map() {
+    let _exclusive = exclusive();
+    const SHAPE_SEED: &str = "UNWIND range(0, 3999) AS i CREATE (:Item {key: i, grp: i % 10})";
+    const CARRIED: i64 = 2;
+    let (_off_dir, off) = seeded_store(OpenOptions::default(), SHAPE_SEED);
+    let (_on_dir, on) =
+        relate_executor::with_column_group_rows(1000, || seeded_store(store_on(), SHAPE_SEED));
+    assert!(
+        on.vortex_parts() >= 1,
+        "the store-on side restores the part"
+    );
+    let mut off = off.connect().unwrap();
+    let mut on_conn = on.connect().unwrap();
+
+    let single = "MATCH (n) WHERE id(n) = 500 RETURN properties(n) AS p";
+    let ((answer, point_reads, decodes, cells), prefetched) = with_query_threads(1, || {
+        relate_executor::take_prefetched_ids();
+        (
+            counted(&mut on_conn, &on, single),
+            relate_executor::take_prefetched_ids(),
+        )
+    });
+    assert_eq!(rows(&mut off, single), answer, "store-on matches store-off");
+    assert_eq!(point_reads, 0, "no store point cell is read");
+    assert_eq!(
+        decodes, CARRIED,
+        "one leaf chunk per carried key, never the group's rows"
+    );
+    assert_eq!(cells, CARRIED, "one materialized cell per carried key");
+    assert_eq!(
+        prefetched, 0,
+        "a one-row chunk builds no whole-node map: its item read is the same \
+         single whole-node read"
+    );
+}

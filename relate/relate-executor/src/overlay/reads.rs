@@ -12,6 +12,22 @@ use relate_names::{PropKeyId, Token};
 use super::{ExecGraph, WriteScratch};
 use crate::store::ValueRef;
 
+// The ids the chunk prefetch materialized into a whole-node map — the
+// test-hook counter proving a one-row chunk builds no map (its item read is
+// that same single whole-node read).
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static PREFETCHED_IDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of ids the chunk prefetch materialized since the last call — a
+/// test hook for the facade's differential tests.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn take_prefetched_ids() -> usize {
+    PREFETCHED_IDS.with(|count| count.replace(0))
+}
+
 /// One candidate node as the scan-predicate check reads it: the write
 /// scratch's materialized copy (string-keyed), or the snapshot's live
 /// record (interned ids). The two arms carry the same facts — labels and
@@ -671,13 +687,18 @@ impl ExecGraph<'_> {
     /// Pre-read a candidate chunk's whole nodes in one whole-node batch read,
     /// so the per-row `properties(var)`/`keys(var)` single-id reads hit this
     /// chunk's map instead of a whole-node batch read each. A later chunk
-    /// replaces it.
+    /// replaces it. A one-row chunk takes no map at all: the item's per-row
+    /// read is that same single whole-node read, so a map here would
+    /// materialize the node twice and hold a one-entry `HashMap` for the
+    /// statement's whole-node read.
     pub(crate) fn prefetch_nodes(&self, ids: &[NodeId]) -> Result<()> {
-        if ids.is_empty() {
+        if ids.len() < 2 {
             *self.prefetched_nodes.borrow_mut() = None;
             return Ok(());
         }
         let nodes = self.nodes_batch_uncached(ids)?;
+        #[cfg(feature = "test-hooks")]
+        PREFETCHED_IDS.with(|count| count.set(count.get() + ids.len()));
         let map: HashMap<NodeId, Option<Node>> = ids.iter().copied().zip(nodes).collect();
         *self.prefetched_nodes.borrow_mut() = Some(map);
         Ok(())

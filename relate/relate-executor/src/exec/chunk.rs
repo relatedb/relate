@@ -38,19 +38,23 @@ use crate::row::{Row, RowNames};
 /// pipeline breaker hands over is whatever the clause produced.
 pub(crate) const CHUNK_ROWS: usize = 512;
 
-/// The [`Column::value_at`] call count since the last take — the
-/// `test-hooks` seam proving a pushed fold path answers a batch from the
-/// store's encoded columns and zone maps without materializing a property
-/// cell. A `value_at` call is the one place this layer builds a property
-/// [`Value`] from a column.
+// The `Column::value_at` call count since the last take — the `test-hooks`
+// seam proving a pushed fold path answers a batch from the store's encoded
+// columns and zone maps without materializing a property cell. A `value_at`
+// call is the one place this layer builds a property `Value` from a column.
+// Thread-local like the crate's other test-hook counters: a test executes its
+// statement on its own thread, and a process-wide counter would count a
+// sibling test's reads.
 #[cfg(all(test, feature = "vortex-store"))]
-static VALUE_AT_CALLS: relate_core::atomic64::AtomicU64 = relate_core::atomic64::AtomicU64::new(0);
+thread_local! {
+    static VALUE_AT_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 /// Take the [`Column::value_at`] call count, resetting it — the store tests'
 /// reader.
 #[cfg(all(test, feature = "vortex-store"))]
 pub(crate) fn take_value_at_calls() -> u64 {
-    VALUE_AT_CALLS.swap(0, std::sync::atomic::Ordering::Relaxed)
+    VALUE_AT_CALLS.with(|calls| calls.replace(0))
 }
 
 /// One null bit per row per column, bit-packed: set means the slot is
@@ -281,7 +285,7 @@ impl Column {
     /// buffer's payload.
     pub(crate) fn value_at(&self, row: usize) -> Value {
         #[cfg(all(test, feature = "vortex-store"))]
-        VALUE_AT_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        VALUE_AT_CALLS.with(|calls| calls.set(calls.get() + 1));
         if self.nulls.get(row) {
             return Value::Null;
         }

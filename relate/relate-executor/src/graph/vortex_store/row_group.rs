@@ -119,6 +119,75 @@ struct Bindings {
     columns: HashMap<String, BoundExpression>,
 }
 
+/// The scalar probes retained per thread: the leaf chunk's identity (array
+/// address, chunk index) beside the carried key, and the probe that keeps that
+/// chunk's decode state. Bounded to [`RETAINED_PROBES`] entries, oldest
+/// dropped first — a repeated read of a chunk decodes once, and the retained
+/// memory never follows the read count.
+const RETAINED_PROBES: usize = 8;
+
+/// A retained probe's key: the leaf chunk's array address and chunk index
+/// beside the carried key.
+type ProbeKey = (usize, usize, u32);
+
+/// One retained probe and the key it answers.
+type RetainedProbe = (ProbeKey, vortex::array::RepeatedArrayProbe);
+
+thread_local! {
+    static PROBES: std::cell::RefCell<Vec<RetainedProbe>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROBE_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The scalar probes built since the last take — the test counter proving a
+/// repeated read reuses its retained probe.
+#[cfg(test)]
+pub(in crate::graph::vortex_store) fn take_probe_builds() -> u64 {
+    PROBE_BUILDS.with(|builds| builds.replace(0))
+}
+
+/// The probes this thread currently retains — bounded by
+/// [`RETAINED_PROBES`], independent of the number of reads.
+#[cfg(test)]
+pub(in crate::graph::vortex_store) fn retained_probes() -> usize {
+    PROBES.with(|probes| probes.borrow().len())
+}
+
+/// The retained set's cap — the bound a test asserts against.
+#[cfg(test)]
+pub(in crate::graph::vortex_store) fn retained_probe_bound() -> usize {
+    RETAINED_PROBES
+}
+
+/// Run `read` over the retained probe for `key`, building it from `chunk` on
+/// first use; a full set drops its oldest entry first.
+fn with_retained_probe<R>(
+    key: ProbeKey,
+    chunk: vortex::array::ArrayRef,
+    read: impl FnOnce(&mut vortex::array::RepeatedArrayProbe) -> Result<R>,
+) -> Result<R> {
+    PROBES.with(|probes| {
+        let mut probes = probes.borrow_mut();
+        let index = match probes.iter().position(|(known, _)| *known == key) {
+            Some(index) => index,
+            None => {
+                #[cfg(test)]
+                PROBE_BUILDS.with(|builds| builds.set(builds.get() + 1));
+                if probes.len() == RETAINED_PROBES {
+                    probes.remove(0);
+                }
+                probes.push((key, chunk.repeated_probe()));
+                probes.len() - 1
+            }
+        };
+        read(&mut probes[index].1)
+    })
+}
+
 impl RowGroupTable {
     /// Seal one part's decoded Arrow batches (ADR-1065 point 2) into a
     /// table: `schema` is the batch shape the parquet loader projects — the
@@ -354,6 +423,47 @@ impl RowGroupTable {
                 values.push(scalar_value(&scalar)?);
                 wanted.next();
             }
+            base = end;
+        }
+        Ok(values)
+    }
+
+    /// The named rows' cells from one leaf chunk array, through a scalar probe
+    /// retained between calls: the probe keeps the encoding's decode state, so
+    /// a repeated read of the same chunk decodes once and every later call
+    /// only extracts its rows. The retained set is bounded per thread
+    /// ([`RETAINED_PROBES`], oldest dropped first) and keyed by the chunk's
+    /// identity, so it never serves a different chunk's cells and its memory
+    /// is independent of the number of reads.
+    pub(in crate::graph::vortex_store) fn probed_cells(
+        &self,
+        array: &vortex::array::ArrayRef,
+        kid: u32,
+        rows: &[usize],
+    ) -> Result<Vec<Option<Value>>> {
+        let array_key = array.addr();
+        let mut values = Vec::with_capacity(rows.len());
+        let mut next = rows.iter().copied().peekable();
+        let mut base = 0usize;
+        for (chunk_index, chunk) in chunks(array).into_iter().enumerate() {
+            let end = base + chunk.len();
+            if next.peek().is_none() {
+                break;
+            }
+            let mut ctx = self.session.create_execution_ctx();
+            with_retained_probe((array_key, chunk_index, kid), chunk, |probe| {
+                while let Some(&row) = next.peek() {
+                    if row >= end {
+                        break;
+                    }
+                    let scalar = probe
+                        .execute_scalar(row - base, &mut ctx)
+                        .map_err(vortex_error)?;
+                    values.push(scalar_value(&scalar)?);
+                    next.next();
+                }
+                Ok(())
+            })?;
             base = end;
         }
         Ok(values)
