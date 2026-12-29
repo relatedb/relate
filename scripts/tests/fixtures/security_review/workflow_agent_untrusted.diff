@@ -1,0 +1,17 @@
+diff --git a/.github/workflows/seeded-agent.yml b/.github/workflows/seeded-agent.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/seeded-agent.yml
+@@ -0,0 +1,12 @@
++name: seeded-agent
++on: pull_request_target
++permissions:
++  contents: write
++jobs:
++  run:
++    runs-on: ubuntu-latest
++    steps:
++      - run: echo "${{ github.event.pull_request.title }}"
++        env:
++          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
++      - run: ./agent.sh

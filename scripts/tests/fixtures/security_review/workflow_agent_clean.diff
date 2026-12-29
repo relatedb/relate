@@ -1,0 +1,16 @@
+diff --git a/.github/workflows/seeded-agent.yml b/.github/workflows/seeded-agent.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/seeded-agent.yml
+@@ -0,0 +1,11 @@
++name: seeded-agent
++on: pull_request
++permissions:
++  contents: read
++jobs:
++  run:
++    runs-on: ubuntu-latest
++    steps:
++      - run: echo "$TITLE"
++        env:
++          TITLE: ${{ github.event.pull_request.title }}

@@ -1,0 +1,11 @@
+diff --git a/surfaces/relate-http/src/seeded_query.rs b/surfaces/relate-http/src/seeded_query.rs
+new file mode 100644
+--- /dev/null
++++ b/surfaces/relate-http/src/seeded_query.rs
+@@ -0,0 +1,6 @@
++pub fn by_name(name: &str) -> String {
++    format!("MATCH (n:Person {{name: '{}'}}) RETURN n", name)
++}
++pub fn by_id(id: &str) -> String {
++    format!("select * from t where id = {}", id)
++}

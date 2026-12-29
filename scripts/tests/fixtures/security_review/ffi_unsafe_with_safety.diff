@@ -1,0 +1,18 @@
+diff --git a/surfaces/relate-ffi/src/seeded.rs b/surfaces/relate-ffi/src/seeded.rs
+new file mode 100644
+--- /dev/null
++++ b/surfaces/relate-ffi/src/seeded.rs
+@@ -0,0 +1,13 @@
++#[no_mangle]
++pub extern "C" fn relate_seeded_first_byte(p: *const u8, n: usize) -> u8 {
++    std::panic::catch_unwind(|| {
++        if p.is_null() || n == 0 {
++            return 0;
++        }
++        // SAFETY: p is non-null and the caller guarantees n readable bytes;
++        // n is non-zero, checked above.
++        let s = unsafe { std::slice::from_raw_parts(p, n) };
++        s[0]
++    })
++    .unwrap_or(0)
++}
