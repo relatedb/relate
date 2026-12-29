@@ -279,12 +279,16 @@ and switchable per
   test suite runs both ways; the parity binary covers the read and
   aggregate shapes.
 - Open, measured residuals on the opted-in path: a bare label count scan
-  is slower than the compact scan at large node counts; a grouping key is
-  still read per row; `sum` over an expression operand and float
-  `sum`/`avg` decline to the decoded fold; and the paired A/B lane's
-  per-class bars are not all met yet (a scattered cold single read and the
-  low-cardinality predicate shapes are the widest). None of these is
-  enabled by default, and none changes an answer.
+  is slower than the compact scan at large node counts; `sum` over an
+  expression operand and float `sum`/`avg` decline to the decoded fold;
+  and the paired A/B lane's per-class bars are not all met yet (a
+  scattered cold single read and the low-cardinality predicate shapes are
+  the widest). None of these is enabled by default, and none changes an
+  answer. A grouped scan's key that reads one carried property column —
+  the bare key or its literal `substring` slice — is answered from that
+  column once per batch, so it is no longer a per-row residual: the key
+  issues no per-row point read and builds no per-row property value, and
+  a grouped row count lands through the lane's own accumulators.
 - The store must not be adopted (its preview row removed, its compact
   fallback relied on) until the paired lane meets its bars across the
   read classes on the baseline environment

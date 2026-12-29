@@ -168,6 +168,12 @@ pub use overlay::poll_gap::{
 pub use graph::take_store_fold_threads;
 #[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
 pub use graph::take_store_folds;
+// The 0-hop grouped lane's store-read key-column count, read by the facade's
+// differential tests to prove a carried grouping key took the batch column
+// path (ADR-1065), never a per-row point read.
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+#[doc(hidden)]
+pub use exec::take_grouped_key_column_reads;
 #[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
 #[doc(hidden)]
 pub use graph::with_column_group_rows;

@@ -32,10 +32,10 @@ use crate::store::{utf8_char_range, StrBlock, StrRef, ValueRef, STR_BLOCK};
 use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn, Rank};
 use super::morsel_agg::sync_group_charge;
 use super::morsel_agg_types::{
-    open_group, push_finished_group_rows, AggAccum, SeatPlan, SingleScalarIndex,
+    open_group, push_finished_group_rows, AggAccum, GroupedTable, SeatPlan, SingleScalarIndex,
 };
 use super::morsel_agg_zero_hop_kinds::{
-    classify_operand, classify_zero_hop_agg, ZeroHopAgg, ZeroHopOperand,
+    classify_operand, classify_zero_hop_agg, column_keyed, ZeroHopAgg, ZeroHopOperand,
 };
 use super::morsel_zero_hop_kit::{ParallelZeroHop, ZeroHopMatch};
 use super::parallel::{self, BatchSource};
@@ -43,7 +43,7 @@ use super::parallel::{self, BatchSource};
 pub(crate) enum TableStorage {
     Ungrouped(Vec<AggAccum>),
     Grouped {
-        groups: IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>,
+        groups: GroupedTable,
         scalar_idx: Option<SingleScalarIndex>,
     },
 }
@@ -72,6 +72,21 @@ impl Iterator for TableGroups {
 }
 
 impl TableStorage {
+    /// The grouped table's keyed map beside its single-scalar index — the
+    /// one disjoint pair a group open reads, `None` for an ungrouped seat.
+    #[cfg(feature = "vortex-store")]
+    pub(in crate::exec) fn grouped_parts(
+        &mut self,
+    ) -> Option<(
+        &mut GroupedTable,
+        Option<&mut super::morsel_agg_types::SingleScalarIndex>,
+    )> {
+        match self {
+            Self::Grouped { groups, scalar_idx } => Some((groups, scalar_idx.as_mut())),
+            Self::Ungrouped(_) => None,
+        }
+    }
+
     fn into_group_rows(self) -> TableGroups {
         match self {
             Self::Ungrouped(accs) => TableGroups::Ungrouped(Some((Vec::new(), accs)).into_iter()),
@@ -171,7 +186,7 @@ pub(super) struct WorkerScratch {
     key_vals: Vec<Value>,
     /// The group-opener's reusable key buffer: the row loop clears and
     /// refills it, so probing an existing group allocates nothing.
-    group_keys: Vec<GroupKey>,
+    pub(super) group_keys: Vec<GroupKey>,
     pub(super) row: Row,
     pub(super) needs_row: bool,
     _charge: WorkspaceCharge,
@@ -574,6 +589,23 @@ fn try_eval_surviving_batch_guarded(
     Ok(true)
 }
 
+/// One batch's property grouping keys into the lane's key buffers — the
+/// per-row offers' read for a key shape the store's columns do not answer.
+fn fill_key_buffers(
+    graph: &ExecGraph<'_>,
+    surviving: &[NodeId],
+    keys: &[ZeroHopOperand<'_>],
+    scratch: &mut WorkerScratch,
+    n: usize,
+) -> Result<()> {
+    for (k_idx, key) in keys.iter().enumerate() {
+        if let Some(prop) = key.prop_token() {
+            graph.node_prop_batch(surviving, prop, &mut scratch.key_buf(k_idx)[..n])?;
+        }
+    }
+    Ok(())
+}
+
 fn eval_surviving_batch(
     ctx: ExecCtx<'_>,
     surviving: &[NodeId],
@@ -594,23 +626,24 @@ fn eval_surviving_batch(
         return Ok(());
     }
     let params = ctx.params;
-    // The grouping keys are read for the fold's group slots as well, so the
-    // key columns fill first. The aggregate operands are only read by the
-    // per-row offers below — the fold answers them from the encoded columns —
-    // so a folded batch never materializes a per-row operand value.
-    for (k_idx, key) in keys.iter().enumerate() {
-        if let Some(prop) = key.prop_token() {
-            graph.node_prop_batch(surviving, prop, &mut scratch.key_buf(k_idx)[..n])?;
-        }
+    // The attached store folds the batch per group over its encoded key and
+    // operand columns — a carried grouping key reads its column once for the
+    // batch, so a folded batch never materializes a per-row key or operand
+    // value. A key shape the store's columns do not carry keeps the lane's
+    // own per-row reads, so its key buffers fill first; a decline runs the
+    // per-row offers below, which read the buffers too.
+    let column_keys = column_keyed(keys);
+    if !column_keys {
+        fill_key_buffers(graph, surviving, keys, scratch, n)?;
     }
-
-    // The attached store folds the batch per group over its encoded operand
-    // columns; a decline runs the per-row offers below.
     #[cfg(feature = "vortex-store")]
     if super::morsel_agg_store_fold::try_push_zero_hop_fold(
         ctx, surviving, var_name, keys, aggs, scratch, table,
     )? {
         return Ok(());
+    }
+    if column_keys {
+        fill_key_buffers(graph, surviving, keys, scratch, n)?;
     }
 
     for (a_idx, agg) in aggs.iter().enumerate() {

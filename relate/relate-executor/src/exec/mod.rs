@@ -131,6 +131,10 @@ mod morsel_agg_parallel_tests;
 mod morsel_agg_single_node;
 #[cfg(feature = "vortex-store")]
 mod morsel_agg_store_fold;
+// The 0-hop grouped lane's store-read key-column count: the facade's parity
+// tests read it to prove a carried grouping key took the batch column path.
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+pub use morsel_agg_store_fold::take_grouped_key_column_reads;
 mod morsel_agg_top_k;
 mod morsel_agg_types;
 mod morsel_agg_varlen;

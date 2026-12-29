@@ -28,7 +28,9 @@ impl ExecGraph<'_> {
     /// and pool reservation, never a clause's per-operator peak, and its
     /// bytes are the statement's store working-set term. Each growth is
     /// charged exactly once (the store's take empties its pending sum);
-    /// an eviction settles the charge down, floored at zero.
+    /// an eviction settles the charge down, floored at zero — including one
+    /// that arrives before the statement charged anything, which charges
+    /// nothing.
     pub(crate) fn charge_store_batch(&self) -> Result<()> {
         let Some(store) = self.resolved_store() else {
             return Ok(());
@@ -43,10 +45,15 @@ impl ExecGraph<'_> {
             .expect("the store charge lock is never held across a panic");
         match charge.as_mut() {
             Some(charge) => charge.resize(charge.bytes().saturating_add_signed(delta)),
+            // The store outlives the statement, so a statement's first drain
+            // can open net-negative: caches it has not charged yet (grown by
+            // an earlier statement, or evicted by this one) shrank. There is
+            // no charge to settle — the term is the statement's charged
+            // growth, floored at zero, exactly as an eviction after a growth
+            // settles.
+            None if delta < 0 => Ok(()),
             None => {
-                // The caches start empty, so the first drain is a growth:
-                // its sum cannot go below zero before a drain has reset it.
-                let bytes = u64::try_from(delta).expect("the first store charge drain grows");
+                let bytes = u64::try_from(delta).expect("a positive store charge drain");
                 *charge = Some(relate_core::tokens::EngineCharge::retain(bytes)?);
                 Ok(())
             }

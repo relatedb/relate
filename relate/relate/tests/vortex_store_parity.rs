@@ -22,6 +22,8 @@ mod key_count_aggregates;
 mod plan_shape;
 #[path = "vortex_store_parity/profile_counters.rs"]
 mod profile_counters;
+#[path = "vortex_store_parity/scan_grouped.rs"]
+mod scan_grouped;
 #[path = "vortex_store_parity/scan_shapes.rs"]
 mod scan_shapes;
 #[path = "vortex_store_parity/whole_column_aggregates.rs"]

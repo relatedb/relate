@@ -49,6 +49,16 @@ impl ZeroHopOperand<'_> {
         }
     }
 
+    /// The property column a grouping key reads: a bare property, or the
+    /// property a literal `substring` slices. The attached store's pushed
+    /// fold reads these keys from its encoded columns, never per row.
+    pub(super) fn key_prop(&self) -> Option<&NamedToken<PropKeyId>> {
+        match self {
+            Self::Prop(p) | Self::Substring { prop: p, .. } => Some(p),
+            _ => None,
+        }
+    }
+
     pub(super) fn needs_row(&self) -> bool {
         matches!(
             self,
@@ -159,6 +169,13 @@ fn literal_substring(
         None => None,
     };
     (owner == var).then_some((prop, start, len))
+}
+
+/// Whether every grouping key reads one property column — the shape the
+/// attached store's pushed fold answers from its encoded key columns, never
+/// per row. `false` for an ungrouped fold.
+pub(super) fn column_keyed(keys: &[ZeroHopOperand<'_>]) -> bool {
+    !keys.is_empty() && keys.iter().all(|key| key.key_prop().is_some())
 }
 
 pub(super) fn classify_zero_hop_agg<'a>(
