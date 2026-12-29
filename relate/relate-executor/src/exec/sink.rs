@@ -104,11 +104,11 @@ impl OrderAnalysis {
         {
             if order_items.len() == 1
                 && !fields.distinct
-                && fields.skip.is_none()
+                && fields.skip.is_none_or(|skip| skip.is_seek_const())
                 && fields.where_clause.is_none()
                 && limit.is_seek_const()
             {
-                *first_page = Some(Box::new(limit.clone()));
+                *first_page = Some(Box::new((fields.skip.cloned(), limit.clone())));
             }
         }
         Self {

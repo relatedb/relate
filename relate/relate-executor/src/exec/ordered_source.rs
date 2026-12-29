@@ -469,7 +469,7 @@ fn first_page_plan<'a>(
         var,
         key,
         direction: Extremum::Min,
-        first_page: Some(limit),
+        first_page: Some(page),
     } = basis
     else {
         return None;
@@ -477,8 +477,12 @@ fn first_page_plan<'a>(
     let [(label, _)] = node.labels.as_slice() else {
         return None;
     };
-    let n = resolve_page_bounds(graph, params, None, Some(limit))
+    // Auto-parameterized statements share a plan across offsets. Prove
+    // zero from this execution's bindings, never from the first invocation.
+    let (skip, limit) = page.as_ref();
+    let n = resolve_page_bounds(graph, params, skip.as_ref(), Some(limit))
         .ok()
+        .filter(|p| p.skip == 0)
         .and_then(|p| p.window())
         .filter(|n| n.get() <= 256)?;
     if node.force_scan

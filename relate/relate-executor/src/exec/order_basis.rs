@@ -47,7 +47,7 @@ pub(crate) enum OrderBasis {
         key: SmallName,
         direction: Extremum,
         /// A small ascending first page, eligible for a non-null prefix proof.
-        first_page: Option<Box<Expr>>,
+        first_page: Option<Box<(Option<Expr>, Expr)>>,
     },
 }
 

@@ -220,6 +220,17 @@ fn adr_1010_differential_on_off_parity() {
                 rows_on, rows_off,
                 "differential mismatch on iteration {iteration} with limit {limit}: ON != OFF"
             );
+
+            for skip in 0..=3 {
+                let q =
+                    format!("MATCH (n:{label}) RETURN n.k ORDER BY n.k SKIP {skip} LIMIT {limit}");
+                let on = with_nullable_first_page_enabled(|| run(&mut c, &q)).rows;
+                let off = with_nullable_first_page_disabled(|| run(&mut c, &q)).rows;
+                assert_eq!(
+                    on, off,
+                    "differential mismatch on iteration {iteration} with skip {skip} limit {limit}"
+                );
+            }
         }
     }
 }
@@ -248,4 +259,70 @@ fn secondary_order_by_keys_keep_full_scan_to_preserve_tie_breaking() {
         read >= 10,
         "expected full scan (>= 10 reads) for secondary ORDER BY, got {read}"
     );
+}
+
+#[test]
+fn literal_zero_skip_keeps_first_page_proof() {
+    let mut c = connection();
+    run(&mut c, "CREATE RANGE INDEX n_k FOR (n:N) ON (n.k)");
+    run(&mut c, "UNWIND range(1,64) AS i CREATE (:N {k:i})");
+    run(&mut c, "CREATE (:N)");
+    let q = "MATCH (n:N) RETURN n.k ORDER BY n.k SKIP 0 LIMIT 2";
+    assert_eq!(first_column_ints(&run(&mut c, q)), vec![1, 2]);
+    assert!(reads(&mut c, q) <= 2);
+    let tail = run(
+        &mut c,
+        "MATCH (n:N) RETURN n.k ORDER BY n.k SKIP 63 LIMIT 2",
+    );
+    assert_eq!(tail.rows, vec![vec![Value::Int(64)], vec![Value::Null]]);
+    let all = run(
+        &mut c,
+        "MATCH (n:N) RETURN n.k ORDER BY n.k SKIP 0 LIMIT 65",
+    );
+    assert_eq!(all.rows.len(), 65);
+    assert_eq!(all.rows[64][0], Value::Null);
+}
+
+#[test]
+fn cached_first_page_rechecks_offset_on_each_execution() {
+    let mut c = connection();
+    run(&mut c, "CREATE RANGE INDEX n_k FOR (n:N) ON (n.k)");
+    run(&mut c, "UNWIND range(1,64) AS i CREATE (:N {k:i})");
+    run(&mut c, "CREATE (:N)");
+    let q = "MATCH (n:N) RETURN n.k ORDER BY n.k SKIP $s LIMIT 2";
+    for off in [0, 1, 0] {
+        let args = params(&[("s", int(off))]);
+        let result = run_with_params(&mut c, q, args.clone());
+        assert_eq!(first_column_ints(&result), vec![off + 1, off + 2]);
+        let n = reads_with_params(&mut c, q, args);
+        if off == 0 {
+            assert!(n <= 2);
+        } else {
+            assert!(n >= 64);
+        }
+    }
+}
+
+#[test]
+fn skip_zero_first_page_survives_syntactic_perturbations() {
+    let mut c = connection();
+    run(&mut c, "CREATE RANGE INDEX n_i FOR (n:N) ON (n.i)");
+    run(&mut c, "UNWIND range(1,4096) AS i CREATE (:N {i:i})");
+    run(&mut c, "CREATE (:N)");
+    for q in [
+        "MATCH (n:N) RETURN n.i AS x ORDER BY x SKIP 0 LIMIT 2",
+        "MATCH (n:N) RETURN n.i ORDER BY n.i SKIP 0 LIMIT 2",
+        "MATCH (n:N) RETURN n.i AS x ORDER BY x LIMIT 2",
+    ] {
+        assert_eq!(first_column_ints(&run(&mut c, q)), vec![1, 2], "{q}");
+        let n = reads(&mut c, q);
+        assert!(n <= 2, "{q}: {n} reads");
+    }
+    let q = "MATCH (n:N) RETURN n.i AS x ORDER BY x SKIP $s LIMIT $l";
+    let args = |s, l| params(&[("s", int(s)), ("l", int(l))]);
+    assert!(reads_with_params(&mut c, q, args(0, 2)) <= 2);
+    // A nonzero offset and a descending order stay on the general scan.
+    assert!(reads_with_params(&mut c, q, args(1, 2)) >= 4096);
+    let d = "MATCH (n:N) RETURN n.i AS x ORDER BY x DESC SKIP 0 LIMIT 2";
+    assert!(reads(&mut c, d) >= 4096);
 }
