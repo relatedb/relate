@@ -18,7 +18,8 @@ use crate::row::Row;
 
 use super::order::resolve_page_bounds;
 use super::order::window_capacity;
-use super::scope::is_shadowed_by_projection;
+use super::order_basis::resolve_projected_order_expr;
+use super::scope::shadowed_names;
 use super::sink::SinkProjection;
 
 /// Stop MATCH once `RETURN/WITH DISTINCT … LIMIT n` has enough distinct keys.
@@ -265,26 +266,45 @@ pub(crate) fn rel_var_of_ts(expr: &Expr) -> Option<&SmallName> {
         .map(|(var, _)| var)
 }
 
+/// The relationship variable an `ORDER BY <rel>.ts DESC ...` window orders, when
+/// its walk order is the typed chunk's stored order and a `LIMIT` may therefore
+/// stop the walk early (ADR-0035, ADR-0203).
+///
+/// The chunk stores each adjacency `(ts DESC, RelId DESC)` — missing-`ts` first,
+/// then present `ts` descending, then the relationship id descending (the
+/// `cmp_ts_desc` tie-break). So two key shapes name that order:
+///
+/// - `ORDER BY r.ts DESC` (the historical one-key window), and
+/// - `ORDER BY r.ts DESC, id(r) DESC` — the explicit `id(r) DESC` tie-break is
+///   exactly the chunk's `RelId DESC` tie, on the same unshadowed relationship.
+///
+/// Any other tie — `id(r) ASC`, or an `id(...)` of a different variable — names
+/// an order the chunk does not store, so it needs the full sort and declines.
 pub(crate) fn order_rel_ts_desc_var<'a>(
     order: &'a [relate_ir::OrderItem],
     items: &'a [Projection],
 ) -> Option<&'a SmallName> {
-    let item = order.first()?;
-    if order.len() != 1 || item.ascending {
+    let (first, tie) = match order {
+        [first] => (first, None),
+        [first, tie] => (first, Some(tie)),
+        _ => return None,
+    };
+    if first.ascending {
         return None;
     }
-    if let Some(v) = rel_var_of_ts(&item.expr) {
-        let shadowed = v.with_str(|name| is_shadowed_by_projection(items, name));
-        return (!shadowed).then_some(v);
-    }
-    if let Expr::Variable(name) = &item.expr {
-        for (i, p) in items.iter().enumerate() {
-            if name == p.output_name(i).as_str() {
-                return rel_var_of_ts(&p.expr);
-            }
+    // Every key resolves through the one projected-alias policy
+    // (`order_basis::resolve_projected_order_expr`): a bare alias names its
+    // projection, and a key reading a shadowed name is not the incoming
+    // relationship's.
+    let shadowed = shadowed_names(items);
+    let var = rel_var_of_ts(resolve_projected_order_expr(&first.expr, items, &shadowed)?)?;
+    if let Some(tie) = tie {
+        let tie_expr = resolve_projected_order_expr(&tie.expr, items, &shadowed)?;
+        if tie.ascending || relate_ir::id_call_variable(tie_expr) != Some(var) {
+            return None;
         }
     }
-    None
+    Some(var)
 }
 
 pub(crate) fn ordered_expand_pattern<'a>(

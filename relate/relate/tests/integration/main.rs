@@ -261,6 +261,7 @@ mod ordered_index_limit;
 mod ordered_index_nullable_first_page;
 mod ordered_label_membership;
 mod ordered_small_in_list;
+mod ordered_ts_id_tie;
 mod packed_gather_plan_shape;
 mod packed_string_plan_shape;
 mod parallel_morsels;

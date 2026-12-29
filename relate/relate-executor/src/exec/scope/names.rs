@@ -69,15 +69,6 @@ pub(crate) fn shadowed_names(items: &[Projection]) -> HashSet<String> {
         .collect()
 }
 
-/// Whether `name` is rebound by any item in `items` to something other than a
-/// pass-through of the same incoming variable.
-pub(crate) fn is_shadowed_by_projection(items: &[Projection], name: &str) -> bool {
-    items
-        .iter()
-        .enumerate()
-        .any(|(index, item)| item.shadowed_name(index).as_deref() == Some(name))
-}
-
 /// Whether every variable referenced by `expr` escapes `shadowed` — so
 /// evaluating `expr` reads only the incoming row's bindings.
 pub(crate) fn reads_incoming_only(expr: &Expr, shadowed: &HashSet<String>) -> bool {

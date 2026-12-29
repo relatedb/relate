@@ -3,7 +3,10 @@
 //! Split from `pushdown_tests.rs` so that file stays well under the 1k-line
 //! ceiling and the ordered-hop contract has one home.
 
-use super::test_support::{error_of, exec_cypher, hub_ts_out, try_exec_cypher, Builder};
+use super::test_support::{
+    error_of, exec_autocommit, exec_cypher, hub_ts_out, try_exec_cypher, try_exec_cypher_params,
+    Builder,
+};
 use super::*;
 use crate::graph::Graph;
 
@@ -488,4 +491,221 @@ fn order_by_rel_ts_desc_limit_safe_projection_stops_after_one_walk() {
     let walks = take_neighbor_walks();
     assert_eq!(safe.rows, vec![vec![Value::Int(1), Value::Int(2)]]);
     assert_eq!(walks, 1);
+}
+
+/// GitHub #2220: the typed chunk stores `(ts DESC, RelId DESC)` (ADR-0035,
+/// ADR-0203), so an explicit `id(r) DESC` tie-break is that stored order and
+/// the ordered cap may still stop at `SKIP+LIMIT`. The page matches the full
+/// sort, and an `id(r) ASC` tie — an order the chunk does not store — keeps the
+/// full sort.
+#[test]
+fn id_desc_tie_breaks_ts_ties_in_stored_order_and_stops() {
+    let g = Graph::default();
+    exec_autocommit(
+        &g,
+        "CREATE (a:A) WITH a UNWIND range(1, 40) AS i CREATE (a)-[:R {ts: 1}]->(:B)",
+    )
+    .unwrap();
+    let full_ids = ts_col(&exec_cypher(
+        &g,
+        "MATCH (a:A)-[r:R]->(b) RETURN id(r) AS id ORDER BY r.ts DESC, id(r) DESC",
+    ));
+    assert_eq!(full_ids.len(), 40);
+    assert!(
+        full_ids.windows(2).all(|w| w[0] > w[1]),
+        "equal ts and strictly descending ids: {full_ids:?}"
+    );
+
+    take_neighbor_walks();
+    let page = exec_cypher(
+        &g,
+        "MATCH (a:A)-[r:R]->(b) RETURN id(r) AS id \
+             ORDER BY r.ts DESC, id(r) DESC SKIP 1 LIMIT 2",
+    );
+    assert_eq!(
+        take_neighbor_walks(),
+        3,
+        "the id(r) DESC tie is the stored order: the walk stops at the page"
+    );
+    assert_eq!(ts_col(&page), full_ids[1..3]);
+
+    // A descending id is the only stored tie; ascending keeps the full sort.
+    let full_asc = ts_col(&exec_cypher(
+        &g,
+        "MATCH (a:A)-[r:R]->(b) RETURN id(r) AS id ORDER BY r.ts DESC, id(r) ASC",
+    ));
+    take_neighbor_walks();
+    let asc = exec_cypher(
+        &g,
+        "MATCH (a:A)-[r:R]->(b) RETURN id(r) AS id \
+             ORDER BY r.ts DESC, id(r) ASC LIMIT 2",
+    );
+    assert_eq!(take_neighbor_walks(), 40, "id(r) ASC keeps the full sort");
+    assert_eq!(ts_col(&asc), full_asc[..2]);
+}
+
+/// GitHub #2220 differential: over a graph mixing relationship types and
+/// repeating timestamps, the `id(r) DESC` page equals the full sort's slice for
+/// every literal `SKIP`/`LIMIT` and for `$param` bounds, and an untyped hop —
+/// which the single-typed cap declines — still answers the full sort exactly.
+#[test]
+fn id_desc_tie_page_matches_full_sort_over_ties_and_types() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let a = g.create_node(vec!["A".into()], BTreeMap::new()).unwrap();
+    // Interleave two rel types; ts repeats within each type (`i % 4`) so the id
+    // tie-break decides every page.
+    for i in 0..60_i64 {
+        let ty = if i % 2 == 0 { "R" } else { "S" };
+        let b = g.create_node(vec!["B".into()], BTreeMap::new()).unwrap();
+        g.create_rel(
+            a,
+            b,
+            ty.into(),
+            BTreeMap::from([("ts".into(), Value::Int(i % 4))]),
+        )
+        .unwrap();
+    }
+    g.commit_write();
+
+    let params = BTreeMap::from([
+        ("s".to_string(), Value::Int(1)),
+        ("n".to_string(), Value::Int(2)),
+    ]);
+    for ty in ["R", "S"] {
+        let full = ts_col(&exec_cypher(
+            &g,
+            &format!(
+                "MATCH (a:A)-[r:{ty}]->(b) RETURN id(r) AS id \
+                 ORDER BY r.ts DESC, id(r) DESC"
+            ),
+        ));
+        for (skip, limit) in [(0_i64, 3_i64), (1, 2), (7, 5), (28, 4)] {
+            let q = format!(
+                "MATCH (a:A)-[r:{ty}]->(b) RETURN id(r) AS id \
+                 ORDER BY r.ts DESC, id(r) DESC SKIP {skip} LIMIT {limit}"
+            );
+            take_neighbor_walks();
+            let page = exec_cypher(&g, &q);
+            let walks = take_neighbor_walks();
+            let lo = (skip as usize).min(full.len());
+            let hi = (lo + limit as usize).min(full.len());
+            assert_eq!(ts_col(&page), full[lo..hi], "{q}");
+            assert_eq!(walks, hi as u64, "the walk stops at the page: {q}");
+        }
+        // $param bounds answer the literal page and stop at the page.
+        take_neighbor_walks();
+        let par = try_exec_cypher_params(
+            &g,
+            &format!(
+                "MATCH (a:A)-[r:{ty}]->(b) RETURN id(r) AS id \
+                 ORDER BY r.ts DESC, id(r) DESC SKIP $s LIMIT $n"
+            ),
+            &params,
+        )
+        .unwrap();
+        assert_eq!(
+            take_neighbor_walks(),
+            3,
+            "$param bounds stop at the page: {ty}"
+        );
+        assert_eq!(ts_col(&par), full[1..3]);
+    }
+
+    // An untyped hop mixes both types; the cap declines (one stored order per
+    // typed chunk), so the answer is the full sort's — still exact.
+    let full = ts_col(&exec_cypher(
+        &g,
+        "MATCH (a:A)-[r]->(b) RETURN id(r) AS id ORDER BY r.ts DESC, id(r) DESC",
+    ));
+    let page = exec_cypher(
+        &g,
+        "MATCH (a:A)-[r]->(b) RETURN id(r) AS id \
+             ORDER BY r.ts DESC, id(r) DESC SKIP 1 LIMIT 2",
+    );
+    assert_eq!(ts_col(&page), full[1..3]);
+}
+
+/// GitHub #2220, reversed direction: an incoming `id(r) DESC` tie stops the
+/// same way and matches the full sort.
+#[test]
+fn id_desc_tie_stops_incoming() {
+    let g = Graph::default();
+    exec_autocommit(
+        &g,
+        "CREATE (b:B) WITH b UNWIND range(1, 40) AS i \
+             CREATE (:A {k: i})-[:E {ts: i % 3}]->(b)",
+    )
+    .unwrap();
+    let full = ts_col(&exec_cypher(
+        &g,
+        "MATCH (b:B)<-[t:E]-(a) RETURN id(t) AS id ORDER BY t.ts DESC, id(t) DESC",
+    ));
+    take_neighbor_walks();
+    let page = exec_cypher(
+        &g,
+        "MATCH (b:B)<-[t:E]-(a) RETURN id(t) AS id \
+             ORDER BY t.ts DESC, id(t) DESC SKIP 1 LIMIT 2",
+    );
+    assert_eq!(
+        take_neighbor_walks(),
+        3,
+        "an incoming id(r) DESC tie stops at the page"
+    );
+    assert_eq!(ts_col(&page), full[1..3]);
+}
+
+/// GitHub #2220, shadowed relationship: `WITH b AS r` rebinds `r`, so
+/// `ORDER BY r.ts DESC, id(r) DESC` sorts the projected node, not the
+/// relationship — the cap declines and the full sort answers.
+#[test]
+fn id_desc_tie_declines_when_rel_var_shadowed() {
+    let g = Graph::default();
+    exec_autocommit(
+        &g,
+        "CREATE (a:A) WITH a UNWIND range(1, 40) AS i \
+             CREATE (a)-[:R {ts: i % 2}]->(:B {x: i})",
+    )
+    .unwrap();
+    let full = ts_col(&exec_cypher(
+        &g,
+        "MATCH (a:A)-[r:R]->(b) WITH b AS r ORDER BY r.ts DESC, id(r) DESC \
+             RETURN id(r) AS id",
+    ));
+    take_neighbor_walks();
+    let page = exec_cypher(
+        &g,
+        "MATCH (a:A)-[r:R]->(b) WITH b AS r ORDER BY r.ts DESC, id(r) DESC \
+             LIMIT 1 RETURN id(r) AS id",
+    );
+    assert_eq!(
+        take_neighbor_walks(),
+        40,
+        "a shadowed rel var keeps the full sort"
+    );
+    assert_eq!(ts_col(&page), full[..1]);
+}
+
+/// GitHub #2220, foreign id: `id(b) DESC` ties on a different variable than the
+/// ordered relationship, so the cap declines and the full sort answers.
+#[test]
+fn id_desc_tie_of_another_variable_declines() {
+    let g = hub_ts_out(40);
+    let full = ts_col(&exec_cypher(
+        &g,
+        "MATCH (a:A {id: 0})-[t:E]->(b) RETURN id(t) AS id \
+             ORDER BY t.ts DESC, id(b) DESC",
+    ));
+    take_neighbor_walks();
+    let page = exec_cypher(
+        &g,
+        "MATCH (a:A {id: 0})-[t:E]->(b) RETURN id(t) AS id \
+             ORDER BY t.ts DESC, id(b) DESC LIMIT 2",
+    );
+    assert_eq!(
+        take_neighbor_walks(),
+        40,
+        "an id tie of another variable keeps the full sort"
+    );
+    assert_eq!(ts_col(&page), full[..2]);
 }

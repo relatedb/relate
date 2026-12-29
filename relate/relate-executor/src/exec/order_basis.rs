@@ -179,7 +179,7 @@ pub(crate) fn order_basis_of(
 /// - A bare variable matching multiple aliases is ambiguous and returns `None`.
 /// - Any other expression is accepted only if none of its referenced variables
 ///   are in `shadowed` (so it reads the incoming row directly).
-fn resolve_projected_order_expr<'a>(
+pub(crate) fn resolve_projected_order_expr<'a>(
     expr: &'a Expr,
     items: &'a [Projection],
     shadowed: &HashSet<String>,
