@@ -16,13 +16,13 @@ use vortex::array::serde::SerializedArray;
 use vortex::array::ArrayRef;
 use vortex::dtype::DType;
 use vortex::file::VortexFile;
-use vortex::io::runtime::BlockingRuntime;
 use vortex::layout::layouts::chunked::Chunked;
 use vortex::layout::layouts::flat::{Flat, FlatLayout};
 use vortex::layout::layouts::zoned::Zoned;
 use vortex::layout::segments::SegmentSource;
 use vortex::layout::LayoutRef;
 
+use super::super::compat::StoreBlocking;
 use super::super::vortex_error;
 use super::{GroupMeta, PromotedKind, RowGroupTable};
 

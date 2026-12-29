@@ -47,6 +47,7 @@ use crate::exec::chunk::Column;
 use crate::exec::TableStorage;
 
 mod column_source;
+pub(crate) mod compat;
 use column_source::ColumnSource;
 mod columns;
 mod filter;

@@ -13,22 +13,18 @@ use relate_core::{Error, Result, Value};
 
 use arrow::datatypes::{DataType as ArrowDataType, Schema as ArrowSchema};
 use arrow::record_batch::RecordBatch;
-use vortex::array::iter::ArrayIteratorAdapter;
 use vortex::array::{ArrayRef, VortexSessionExecute};
 use vortex::arrow::ArrowSessionExt;
 use vortex::buffer::ByteBuffer;
 use vortex::expr::BoundExpression;
-use vortex::file::{
-    OpenOptionsSessionExt, VortexFile, WriteOptionsSessionExt, WriteStrategyBuilder,
-};
-use vortex::io::runtime::current::CurrentThreadRuntime;
-use vortex::io::runtime::BlockingRuntime;
+use vortex::file::{OpenOptionsSessionExt, VortexFile, WriteStrategyBuilder};
 use vortex::io::session::RuntimeSessionExt;
 use vortex::scalar::{PValue, Scalar, ScalarValue};
 use vortex::session::VortexSession;
 use vortex::VortexSessionDefault;
 
 use super::columns::{chunks, projected_in};
+use super::compat::{self, StoreBlocking, StoreRuntime};
 use super::vortex_error;
 
 /// The id column's name; a promoted key may not take it.
@@ -83,7 +79,7 @@ impl GroupMeta {
 /// A sealed part: the Vortex file plus the runtime and session that read it.
 pub(super) struct RowGroupTable {
     session: VortexSession,
-    rt: CurrentThreadRuntime,
+    rt: StoreRuntime,
     vfile: VortexFile,
     groups: Vec<GroupMeta>,
     /// Each promoted column's name and its type in this part, in write
@@ -184,7 +180,7 @@ impl RowGroupTable {
         }
         // The session's runtime outlives the conversion — a handle whose
         // runtime is dropped cannot be used (the spike's panic).
-        let rt = CurrentThreadRuntime::new();
+        let rt = StoreRuntime::new();
         let session = VortexSession::default().with_handle(rt.handle());
         let arrow = session.arrow();
         let mut arrays: Vec<ArrayRef> = Vec::new();
@@ -438,20 +434,13 @@ fn seal(
             id_max: chunk[chunk.len() - 1],
         })
         .collect();
-    let rt = CurrentThreadRuntime::new();
+    let rt = StoreRuntime::new();
     let session = VortexSession::default().with_handle(rt.handle());
     let strategy = WriteStrategyBuilder::from_session(&session)
         .with_row_block_size(group_rows)
         .with_data_block_target_bytes(None)
         .build();
-    let mut bytes = Vec::new();
-    let iter = ArrayIteratorAdapter::new(dtype, arrays.into_iter().map(Ok));
-    session
-        .write_options()
-        .with_strategy(strategy)
-        .blocking(&rt)
-        .write(&mut bytes, iter)
-        .map_err(vortex_error)?;
+    let bytes = compat::write_file(&rt, &session, strategy, dtype, arrays)?;
     let file_bytes = bytes.len() as u64;
     let vfile = session
         .open_options()

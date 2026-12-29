@@ -23,7 +23,6 @@ use relate_core::{Result, Value};
 use relate_ir::{BinaryOp, UnaryOp};
 use relate_names::{NamedToken, PropKeyId};
 use vortex::array::arrays::{BoolArray, ConstantArray};
-use vortex::array::builtins::ArrayBuiltins;
 use vortex::array::{ArrayRef, ExecutionCtx, IntoArray};
 use vortex::dtype::{DType, PType};
 use vortex::mask::Mask;
@@ -31,6 +30,7 @@ use vortex::scalar::Scalar;
 
 use super::{NodeBytecode, Op};
 use crate::eval::{binary_pure, left_decides, predicate_value_holds, unary};
+use crate::graph::vortex_store::compat;
 
 /// One key's row-group evidence for the zone check: whether a null and a
 /// non-null slot may appear, and the non-null values' proven bounds (`None`
@@ -691,7 +691,7 @@ fn run_compare(
             Side::Const(_) => return None,
         },
     };
-    let result = lhs.compare(rhs, operator).ok()?;
+    let result = compat::compare(lhs, rhs, operator).ok()?;
     let bools = result.execute::<BoolArray>(ctx).ok()?;
     if bools.len() != rows {
         return None;
