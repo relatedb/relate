@@ -124,3 +124,9 @@ collisions with built-in MCP tools.
 - `db.ontology.set` surfaces actionable warnings as standard query
   notifications across Rust, CLI, Bolt, HTTP, and MCP without breaking valid
   spec ingestion.
+
+## Later references
+
+- [ADR-1081](./1081-ontology-tool-text-is-bounded-and-stripped-in-the-catalog.md)
+  bounds and strips the description, title and parameter-description text the
+  catalog resolves.
