@@ -14,12 +14,13 @@
 #
 # The harness also reports the resource side of the same probe runs, from the
 # same checkpoint (every row carries a string-heavy promoted `tag` column):
-# the engine process's peak RSS per probe (`/usr/bin/time -v`), store-on
-# versus store-off, with a verdict line on whether store-on stays at or below
-# store-off; and the `agg_count_where` statement loop's CPU seconds (user+sys)
-# over wall seconds, with the store-on verdict against 1.5. Both land in the
-# report artifact and in the summary's "Resource verdicts" block; a runner
-# without peak-RSS `time(1)` output prints a skip line instead.
+# the engine process's peak RSS per probe, store-on versus store-off, with a
+# PASS/FAIL on whether store-on stays at or below store-off; and the
+# `agg_count_where` statement loop's CPU seconds (user+sys) over wall seconds,
+# with the store-on PASS/FAIL against 1.5. Both are measured by one fresh
+# child per run through `scripts/vortex-ab-wait4.py` (`os.wait4` rusage), so
+# the hosted runner's `time(1)` — which has no `-v` — cannot skip them. Both
+# land in the report artifact and in the summary's "Resource verdicts" block.
 #
 # Why per PR: the store's numbers move with the executor/read paths it fronts,
 # so a regression is only visible in the same change that introduces it — a
@@ -71,8 +72,9 @@ jobs:
     env:
       OUT: ${{ github.workspace }}/vortex-ab-out
       # 200k nodes keeps two sweeps inside the budget on a hosted runner while
-      # still spanning ~24 of the store's 8192-row groups. The harness default
-      # (2M) is a quiet-box figure.
+      # still spanning ~24 of the store's 8192-row groups. The quiet-box
+      # measurement runs 500000 (~61 groups); the lane reports the same
+      # ratios, and its figures are ratios on a shared runner.
       VORTEX_AB_NODES: "200000"
       POKEC_NODES: "200000"
       POKEC_RUNS: "5"
