@@ -459,14 +459,18 @@ pub(super) fn has_selective_seek(
     if let Some(w) = np.where_clause.as_ref() {
         super::super::pushdown::and_conjuncts(w, &mut all);
     }
-    let can_prop_seek = !np.force_scan && !graph.has_property_defaults() && !np.labels.is_empty();
-    let labels: Vec<String> = if can_prop_seek {
-        np.labels
-            .iter()
-            .map(|(l, _)| l.with_str(str::to_owned))
-            .collect()
-    } else {
-        Vec::new()
+    let can_prop_seek = graph.sees_exact_base_stats()
+        && !np.force_scan
+        && !graph.has_property_defaults()
+        && !np.labels.is_empty();
+    let labels: std::cell::OnceCell<Vec<String>> = std::cell::OnceCell::new();
+    let get_labels = || {
+        labels.get_or_init(|| {
+            np.labels
+                .iter()
+                .map(|(l, _)| l.with_str(str::to_owned))
+                .collect()
+        })
     };
     all.into_iter().any(|expr| {
         let Some(seek) = crate::pattern_walk::leaf_seek(var, expr, graph, row, params) else {
@@ -476,14 +480,14 @@ pub(super) fn has_selective_seek(
             crate::pattern_walk::Seek::Ids(ids) => ids.len() <= ID_WALK_CHUNK,
             crate::pattern_walk::Seek::Range(key, range_seek) if can_prop_seek => graph
                 .base()
-                .range_seek_cardinality_capped(&labels, &key, &range_seek, ID_WALK_CHUNK)
+                .range_seek_cardinality_capped(get_labels(), &key, &range_seek, ID_WALK_CHUNK)
                 .is_some(),
             crate::pattern_walk::Seek::Text(key, crate::graph::StringSeek::Prefix(prefix))
                 if can_prop_seek =>
             {
                 graph
                     .base()
-                    .text_prefix_cardinality_capped(&labels, &key, &prefix, ID_WALK_CHUNK)
+                    .text_prefix_cardinality_capped(get_labels(), &key, &prefix, ID_WALK_CHUNK)
                     .is_some()
             }
             _ => false,

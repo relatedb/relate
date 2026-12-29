@@ -217,9 +217,10 @@ impl Graph {
         }
     }
 
-    /// Bounded variant of [`Self::text_prefix_cardinality`]: returns `Some(n)`
-    /// only when a declared range index serves `prefix` and its posting-length
-    /// upper bound is `<= cap`, stopping early on dense prefixes.
+    /// Bounded prefix-posting count over a declared RANGE index (see
+    /// `order::prefix_count`): returns `Some(n)` only when a declared range
+    /// index serves `prefix` and its posting-length upper bound is `<= cap`,
+    /// stopping early on dense prefixes.
     pub(crate) fn text_prefix_cardinality_capped(
         &self,
         labels: &[String],
