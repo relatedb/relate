@@ -11,6 +11,7 @@ use relate_core::{Result, Value};
 use relate_ir::AggregateKind;
 
 use super::super::column_source;
+use super::super::ctx::ReadCtx;
 use super::{FoldGroup, FoldOperand, FoldPrelude, GroupAcc, VortexStore};
 use crate::exec::chunk::ColumnData;
 use crate::graph::prop_store::{FoldRequest, GroupKeySource, PushedAgg};
@@ -156,7 +157,10 @@ impl VortexStore {
             return Ok(Some(Vec::new()));
         }
         let parts = self.source.snapshot();
-        let located = self.source.locate(&parts, ids)?;
+        // The batch's one execution context: every kept group's predicate
+        // answer and key-column decode shares it.
+        let mut read = ReadCtx::new();
+        let located = self.source.locate(&parts, ids, &mut read)?;
         if active.iter().any(|&index| located[index].is_none()) {
             return Ok(None);
         }
@@ -175,15 +179,24 @@ impl VortexStore {
         let mut groups: Vec<Value> = Vec::new();
         let mut results: Vec<GroupAcc> = Vec::new();
         for ((part, group), rows) in column_source::bucket_rows(&located, active.into_iter()) {
-            let Some(kept) =
-                self.kept_rows(&parts, part, group, &rows, pred, pred_keys.as_deref())?
+            let Some(kept) = self.kept_rows(
+                &parts,
+                part,
+                group,
+                &rows,
+                pred,
+                pred_keys.as_deref(),
+                &mut read,
+            )?
             else {
                 return Ok(None);
             };
             if kept.is_empty() {
                 continue;
             }
-            let Some(column) = self.operand_column(&parts, part, group, kid.raw(), &name)? else {
+            let Some(column) =
+                self.operand_column(&parts, part, group, kid.raw(), &name, &mut read)?
+            else {
                 return Ok(None);
             };
             let data = column.data();
@@ -283,7 +296,9 @@ impl VortexStore {
                     _ => None,
                 }) {
                     Some(columns) => {
-                        match self.key_count_rows(&parts, part, group, &kept, columns, residual)? {
+                        match self.key_count_rows(
+                            &parts, part, group, &kept, columns, residual, &mut read,
+                        )? {
                             Some(counts) => Some(counts),
                             None => return Ok(None),
                         }
@@ -305,7 +320,7 @@ impl VortexStore {
                     key_counts: key_counts.as_deref(),
                     agg_index,
                 };
-                if !self.fold_group(fold)? {
+                if !self.fold_group(fold, &mut read)? {
                     return Ok(None);
                 }
             }

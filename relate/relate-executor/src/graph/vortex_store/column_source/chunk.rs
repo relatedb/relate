@@ -17,6 +17,7 @@ use relate_core::{NodeId, Result, Value};
 
 use crate::exec::chunk::{Column, ColumnZone};
 
+use super::super::ctx::ReadCtx;
 use super::super::row_group::{GroupMeta, GroupZone};
 use super::{group_in, part_table, ColumnSource, GroupColumn, Parts};
 
@@ -37,8 +38,9 @@ impl ColumnSource {
         ids: &[NodeId],
         kid: u32,
         key: &str,
+        read: &mut ReadCtx,
     ) -> Result<Option<Column>> {
-        self.gather_column(ids, GroupColumn::Key(kid, key))
+        self.gather_column(ids, GroupColumn::Key(kid, key), read)
     }
 
     /// One promoted key's single cell at `row` (group-relative): the
@@ -48,6 +50,7 @@ impl ColumnSource {
     /// the group's serialized chunk; a chunk it does not hold (a dictionary's
     /// separate leaves) falls back to the decoded group column. `Ok(None)`
     /// when the part does not carry the column.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::graph::vortex_store) fn key_cell(
         &self,
         parts: &Parts,
@@ -56,13 +59,14 @@ impl ColumnSource {
         kid: u32,
         key: &str,
         row: usize,
+        read: &mut ReadCtx,
     ) -> Result<Option<Option<Value>>> {
         let table = part_table(&parts.tables, part)?;
         let Some(index) = table.column_index(key) else {
             return Ok(None);
         };
         let Some(array) = self.block_array(parts, index, part, group)? else {
-            let Some(column) = self.key_column_in(parts, part, kid, key, group)? else {
+            let Some(column) = self.key_column_in(parts, part, kid, key, group, read)? else {
                 return Ok(None);
             };
             return Ok(Some(super::present(column.value_at(row))));
@@ -73,7 +77,7 @@ impl ColumnSource {
         self.decoded_cells
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let cell = table
-            .probed_cells(&array, kid, &[base + row])?
+            .probed_cells(&array, kid, &[base + row], read.of(table.session()))?
             .into_iter()
             .next()
             .expect("the requested row answers one cell");
@@ -94,9 +98,10 @@ impl ColumnSource {
         ids: &[NodeId],
         kid: u32,
         key: &str,
+        read: &mut ReadCtx,
     ) -> Result<Option<Column>> {
         let parts = self.snapshot();
-        let located = self.locate(&parts, ids)?;
+        let located = self.locate(&parts, ids, read)?;
         if located.iter().any(Option::is_none) {
             return Ok(None);
         }
@@ -107,7 +112,7 @@ impl ColumnSource {
             members.sort_unstable_by_key(|&(_, row)| row);
             let rows: Vec<usize> = members.iter().map(|&(_, row)| row).collect();
             let Some(cells) =
-                self.group_cells(&parts, part, group, GroupColumn::Key(kid, key), &rows)?
+                self.group_cells(&parts, part, group, GroupColumn::Key(kid, key), &rows, read)?
             else {
                 return Ok(None);
             };
@@ -126,17 +131,23 @@ impl ColumnSource {
     pub(in crate::graph::vortex_store) fn chunk_labels(
         &self,
         ids: &[NodeId],
+        read: &mut ReadCtx,
     ) -> Result<Option<Column>> {
-        self.gather_column(ids, GroupColumn::Labels)
+        self.gather_column(ids, GroupColumn::Labels, read)
     }
 
     /// One typed [`Column`] for `ids` in order, gathered from `column`'s
     /// decoded group columns. A key's zone is unioned from the touched
     /// groups' file statistics; a label list carries no statistics, so its
     /// zone is the empty no-estimate one.
-    fn gather_column(&self, ids: &[NodeId], column: GroupColumn<'_>) -> Result<Option<Column>> {
+    fn gather_column(
+        &self,
+        ids: &[NodeId],
+        column: GroupColumn<'_>,
+        read: &mut ReadCtx,
+    ) -> Result<Option<Column>> {
         let parts = self.snapshot();
-        let located = self.locate(&parts, ids)?;
+        let located = self.locate(&parts, ids, read)?;
         // The whole batch must be located; a group's members bucket together so
         // the group column is decoded once and every member gathers from it.
         if located.iter().any(Option::is_none) {
@@ -146,11 +157,11 @@ impl ColumnSource {
         let mut gathered: Vec<Gathered> = Vec::with_capacity(buckets.len());
         let mut zones: Vec<GroupZone> = Vec::with_capacity(buckets.len());
         for ((part, group), positions) in buckets {
-            let Some(decoded) = self.column_in(&parts, part, group, column)? else {
+            let Some(decoded) = self.column_in(&parts, part, group, column, read)? else {
                 return Ok(None);
             };
             if let GroupColumn::Key(kid, key) = column {
-                if let Some(zone) = self.zone_in(&parts, part, kid, key, group)? {
+                if let Some(zone) = self.zone_in(&parts, part, kid, key, group, read)? {
                     zones.push(zone);
                 }
             }
@@ -176,6 +187,7 @@ impl ColumnSource {
         &self,
         parts: &Parts,
         ids: &[NodeId],
+        read: &mut ReadCtx,
     ) -> Result<Vec<Option<(usize, usize, usize)>>> {
         let mut out: Vec<Option<(usize, usize, usize)>> = Vec::with_capacity(ids.len());
         if parts_ascending(parts) && ids.windows(2).all(|pair| pair[0] <= pair[1]) {
@@ -206,7 +218,7 @@ impl ColumnSource {
                     }
                     if id >= meta.id_min {
                         resolved = self
-                            .row_in(parts, part, group, &meta, id)?
+                            .row_in(parts, part, group, &meta, id, read)?
                             .map(|row| (part, group, row));
                     }
                     break;
@@ -227,7 +239,7 @@ impl ColumnSource {
                                 "row group {group} is out of range"
                             ))
                         })?;
-                    self.row_in(parts, part, group, &meta, id)?
+                    self.row_in(parts, part, group, &meta, id, read)?
                         .map(|row| (part, group, row))
                 }
                 None => None,
@@ -245,12 +257,13 @@ impl ColumnSource {
         group: usize,
         meta: &GroupMeta,
         id: NodeId,
+        read: &mut ReadCtx,
     ) -> Result<Option<usize>> {
         if meta.dense() {
             return Ok(Some((id - meta.id_min) as usize));
         }
         Ok(self
-            .group_id_list(parts, part, group)?
+            .group_id_list(parts, part, group, read)?
             .binary_search(&id)
             .ok())
     }
@@ -269,6 +282,7 @@ impl ColumnSource {
         id: NodeId,
         kid: u32,
         name: &str,
+        read: &mut ReadCtx,
     ) -> Result<Option<Option<Value>>> {
         if ts < self.base_ts {
             return Ok(None);
@@ -295,7 +309,7 @@ impl ColumnSource {
             super::super::note_cursor_hit();
             return Ok(Some(cell));
         }
-        let Some(row) = self.row_in(&parts, part, group, &meta, id)? else {
+        let Some(row) = self.row_in(&parts, part, group, &meta, id, read)? else {
             return Ok(None);
         };
         // The second hit in one dense group: decode the group's typed column
@@ -303,7 +317,7 @@ impl ColumnSource {
         let same_group = with_cursor(self, |cursor| cursor.last == Some((kid, part, group)));
         if same_group && meta.dense() {
             if let Some(column) =
-                self.column_in(&parts, part, group, GroupColumn::Key(kid, name))?
+                self.column_in(&parts, part, group, GroupColumn::Key(kid, name), read)?
             {
                 let cell = super::present(column.value_at(row));
                 with_cursor(self, move |cursor| {
@@ -318,7 +332,7 @@ impl ColumnSource {
         // `execute_scalar` probe (the typed direct cell read).
         self.decoded_cells
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        match self.key_column_in(&parts, part, kid, name, group)? {
+        match self.key_column_in(&parts, part, kid, name, group, read)? {
             Some(column) => Ok(Some(super::present(column.value_at(row)))),
             None => Ok(None),
         }

@@ -50,6 +50,8 @@ mod column_source;
 pub(crate) mod compat;
 use column_source::ColumnSource;
 mod columns;
+mod ctx;
+use ctx::ReadCtx;
 mod filter;
 mod fold;
 #[cfg(feature = "test-hooks")]
@@ -349,20 +351,30 @@ impl VortexStore {
 
     /// One typed column for `ids` from `kid`'s decoded groups, or `None` when
     /// the store does not carry the key or a touched part holds it residual.
-    fn column_for(&self, ids: &[NodeId], kid: PropKeyId) -> Result<Option<Column>> {
+    fn column_for(
+        &self,
+        ids: &[NodeId],
+        kid: PropKeyId,
+        read: &mut ReadCtx,
+    ) -> Result<Option<Column>> {
         let Some(name) = self.carried_name(kid) else {
             return Ok(None);
         };
-        self.source.chunk_column(ids, kid.raw(), &name)
+        self.source.chunk_column(ids, kid.raw(), &name, read)
     }
 
     /// One values-only typed column for `ids` from `kid`'s requested cells —
     /// the aggregate and row-fill shape, bounded by the ids.
-    fn values_for(&self, ids: &[NodeId], kid: PropKeyId) -> Result<Option<Column>> {
+    fn values_for(
+        &self,
+        ids: &[NodeId],
+        kid: PropKeyId,
+        read: &mut ReadCtx,
+    ) -> Result<Option<Column>> {
         let Some(name) = self.carried_name(kid) else {
             return Ok(None);
         };
-        self.source.chunk_values(ids, kid.raw(), &name)
+        self.source.chunk_values(ids, kid.raw(), &name, read)
     }
 
     /// `kid`'s column name when the store carries the key — the one gate both
@@ -416,7 +428,10 @@ impl PropStore for VortexStore {
         let Some(name) = self.name(kid) else {
             return Ok(None);
         };
-        Ok(self.source.point(ts, id, kid.raw(), &name)?.flatten())
+        Ok(self
+            .source
+            .point(ts, id, kid.raw(), &name, &mut ReadCtx::new())?
+            .flatten())
     }
 
     fn read_rows(&self, ts: u64, ids: &[NodeId], kids: &[PropKeyId]) -> Result<Vec<RowRead>> {
@@ -442,7 +457,7 @@ impl PropStore for VortexStore {
             Some(keys) => keys,
             None => return Ok(rows),
         };
-        let cells = self.source.row_reads(ts, ids, &keys)?;
+        let cells = self.source.row_reads(ts, ids, &keys, &mut ReadCtx::new())?;
         // The overlay lock is taken only when a publication has landed one: an
         // unchanged store answers every batch from the base columns.
         let delta = self
@@ -487,8 +502,9 @@ impl PropStore for VortexStore {
             return Ok(None);
         }
         let mut out = Vec::with_capacity(kids.len());
+        let mut read = ReadCtx::new();
         for &kid in kids {
-            match self.column_for(ids, kid)? {
+            match self.column_for(ids, kid, &mut read)? {
                 Some(column) => out.push(column),
                 None => return Ok(None),
             }
@@ -500,7 +516,7 @@ impl PropStore for VortexStore {
         if !self.serves_at(ts) || self.has_delta() {
             return Ok(None);
         }
-        self.values_for(ids, kid)
+        self.values_for(ids, kid, &mut ReadCtx::new())
     }
 
     // The node label list per row, gathered from the sealed label column's
@@ -510,7 +526,7 @@ impl PropStore for VortexStore {
         if !self.serves_at(ts) || self.has_delta() {
             return Ok(None);
         }
-        self.source.chunk_labels(ids)
+        self.source.chunk_labels(ids, &mut ReadCtx::new())
     }
 
     // The whole-node batch read's lean path: each carried key's map, built
@@ -525,7 +541,8 @@ impl PropStore for VortexStore {
         if carried.is_empty() {
             return Ok(None);
         }
-        self.source.node_maps(ts, ids, &carried)
+        self.source
+            .node_maps(ts, ids, &carried, &mut ReadCtx::new())
     }
 
     // The pushed node predicate answers over the typed group columns with the
@@ -615,6 +632,7 @@ impl PropStore for VortexStore {
         let limit = cap.map_or(usize::MAX, |cap| cap.saturating_add(1));
         let keys = [(kid.raw(), Arc::clone(&name))];
         let parts = self.source.snapshot();
+        let mut read = ReadCtx::new();
         let mut ids: Vec<NodeId> = Vec::new();
         for (part, table) in parts.tables.iter().enumerate() {
             let Some(table) = table.as_deref() else {
@@ -624,7 +642,7 @@ impl PropStore for VortexStore {
                 if wanted.is_empty() || ids.len() >= limit {
                     return Ok(Some(ids));
                 }
-                let zone = self.group_zone(&parts, part, group, meta.rows, &keys, 0)?;
+                let zone = self.group_zone(&parts, part, group, meta.rows, &keys, 0, &mut read)?;
                 let open: Vec<&Value> = wanted
                     .iter()
                     .copied()
@@ -639,21 +657,23 @@ impl PropStore for VortexStore {
                 let Some(array) = self.source.array_in(&parts, part, &name, group)? else {
                     continue;
                 };
-                let mut ctx = self.source.execution_ctx(&parts, part)?;
                 let mut rows: Vec<usize> = Vec::new();
                 let (mut kernels, mut settled) = (0usize, 0usize);
-                for value in open {
-                    match equality_verdict(&zone, value) {
-                        ZoneAnswer::EveryRow => {
-                            settled += 1;
-                            rows.extend(0..meta.rows);
-                        }
-                        _ => {
-                            let Some(mask) = equality_mask(&array, value, &mut ctx) else {
-                                return Ok(None);
-                            };
-                            kernels += 1;
-                            rows.extend((0..meta.rows).filter(|&row| mask.value(row)));
+                {
+                    let ctx = self.source.execution_ctx(&parts, part, &mut read)?;
+                    for value in open {
+                        match equality_verdict(&zone, value) {
+                            ZoneAnswer::EveryRow => {
+                                settled += 1;
+                                rows.extend(0..meta.rows);
+                            }
+                            _ => {
+                                let Some(mask) = equality_mask(&array, value, ctx) else {
+                                    return Ok(None);
+                                };
+                                kernels += 1;
+                                rows.extend((0..meta.rows).filter(|&row| mask.value(row)));
+                            }
                         }
                     }
                 }
@@ -666,7 +686,7 @@ impl PropStore for VortexStore {
                 // A gapped group resolves its rows through the sealed id
                 // list; a dense one is its `id_min` offset.
                 let gapped = (!meta.dense())
-                    .then(|| table.group_ids(group))
+                    .then(|| table.group_ids(group, read.of(table.session())))
                     .transpose()?;
                 for row in rows {
                     let id = match &gapped {

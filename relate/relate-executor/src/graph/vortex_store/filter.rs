@@ -10,6 +10,7 @@ use relate_core::{NodeId, Result, Value};
 use relate_names::PropKeyId;
 
 use super::column_source::Parts;
+use super::ctx::ReadCtx;
 use super::row_group::GroupZone;
 use super::VortexStore;
 use crate::eval::bytecode::{GroupMask, NodeBytecode, SelectionMask, ZoneAnswer, ZoneCell};
@@ -50,6 +51,9 @@ impl VortexStore {
         };
 
         let parts = self.source.snapshot();
+        // A batch's one execution context: every group's zone lookup, encoded
+        // answer and decoded column decodes share it.
+        let mut read = ReadCtx::new();
         // A scan batch ascends, so when its first and last row fall in one
         // row group every row between them does too: the group's zone verdict
         // answers the whole batch before a single row is located (a whole
@@ -57,7 +61,7 @@ impl VortexStore {
         if let Some((part, group)) = super::column_source::batch_group(&parts, ids) {
             let group_rows = self.source.group_rows(&parts, part, group)?;
             let answer = pred.zone_verdict(consts, |slot| {
-                self.group_zone(&parts, part, group, group_rows, &keys, slot)
+                self.group_zone(&parts, part, group, group_rows, &keys, slot, &mut read)
             })?;
             match answer {
                 Some(ZoneAnswer::NoRow) => {
@@ -73,7 +77,7 @@ impl VortexStore {
                 Some(ZoneAnswer::Mixed) | None => {}
             }
         }
-        let located = self.source.locate(&parts, ids)?;
+        let located = self.source.locate(&parts, ids, &mut read)?;
         // Every active row must be located; the groups then bucket them so each
         // group decodes its columns once and answers every active row it holds.
         if mask.iter_set(ids.len()).any(|idx| located[idx].is_none()) {
@@ -87,7 +91,7 @@ impl VortexStore {
         for ((part, group), rows) in groups {
             let group_rows = self.source.group_rows(&parts, part, group)?;
             let answer = pred.zone_verdict(consts, |slot| {
-                self.group_zone(&parts, part, group, group_rows, &keys, slot)
+                self.group_zone(&parts, part, group, group_rows, &keys, slot, &mut read)
             })?;
             match answer {
                 // No matching row: its rows fail without a column decode.
@@ -106,7 +110,7 @@ impl VortexStore {
             // The mixed group the zone could not settle: the program runs over
             // the group's encoded columns through the Vortex compare kernels,
             // and only a slot no zone fact settles is read at all.
-            match self.group_answer(&parts, part, group, &keys, pred, consts)? {
+            match self.group_answer(&parts, part, group, &keys, pred, consts, &mut read)? {
                 Some(answer) => {
                     self.source
                         .note_group_answer(answer.kernels, answer.settled.len());
@@ -120,7 +124,9 @@ impl VortexStore {
                 // declined: the group's typed columns and one cell walk per
                 // active row.
                 None => {
-                    let Some(columns) = self.group_columns(&parts, part, group, &keys)? else {
+                    let Some(columns) =
+                        self.group_columns(&parts, part, group, &keys, &mut read)?
+                    else {
                         return Ok(false);
                     };
                     let mut stack = Vec::new();
@@ -144,6 +150,7 @@ impl VortexStore {
     /// One mixed row group's predicate answer over the store's encoded group
     /// columns — the vectorized evaluator `filter` and the pushed `count(*)`
     /// fold both read their mask from, so the two can never diverge.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn group_answer(
         &self,
         parts: &Parts,
@@ -152,14 +159,21 @@ impl VortexStore {
         keys: &[(u32, Arc<str>)],
         pred: &NodeBytecode,
         consts: &[Value],
+        read: &mut ReadCtx,
     ) -> Result<Option<GroupMask>> {
         let group_rows = self.source.group_rows(parts, part, group)?;
-        let mut ctx = self.source.execution_ctx(parts, part)?;
+        // The key slots' zone facts first: reading one may decode the zone
+        // table through the read's context, and the encoded answer below
+        // holds that context mutably, so the cells are collected ahead.
+        let zones: Vec<ZoneCell> = (0..keys.len() as u16)
+            .map(|slot| self.group_zone(parts, part, group, group_rows, keys, slot, read))
+            .collect::<Result<_>>()?;
+        let ctx = self.source.execution_ctx(parts, part, read)?;
         pred.group_mask(
             consts,
             group_rows,
-            &mut ctx,
-            |slot| self.group_zone(parts, part, group, group_rows, keys, slot),
+            ctx,
+            |slot| Ok(zones[usize::from(slot)].clone()),
             |slot| {
                 let (_, name) = &keys[usize::from(slot)];
                 self.source.array_in(parts, part, name, group)
@@ -170,6 +184,7 @@ impl VortexStore {
     /// One key slot's zone cell over a row group — the zone facts its column
     /// is pruned and settled on (`ZoneCell::any` for a part that carries no
     /// zone for the key).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn group_zone(
         &self,
         parts: &Parts,
@@ -178,9 +193,10 @@ impl VortexStore {
         group_rows: usize,
         keys: &[(u32, Arc<str>)],
         slot: u16,
+        read: &mut ReadCtx,
     ) -> Result<ZoneCell> {
         let (kid, name) = &keys[usize::from(slot)];
-        let zone = self.source.zone_in(parts, part, *kid, name, group)?;
+        let zone = self.source.zone_in(parts, part, *kid, name, group, read)?;
         Ok(zone.map_or_else(ZoneCell::any, |zone| zone_cell(zone, group_rows)))
     }
 
@@ -209,6 +225,7 @@ impl VortexStore {
         part: usize,
         group: usize,
         keys: &[(u32, Arc<str>)],
+        read: &mut ReadCtx,
     ) -> Result<Option<Vec<Arc<Column>>>> {
         let mut columns = Vec::with_capacity(keys.len());
         for (kid, name) in keys {
@@ -217,6 +234,7 @@ impl VortexStore {
                 part,
                 group,
                 super::column_source::GroupColumn::Key(*kid, name),
+                read,
             )?
             else {
                 return Ok(None);

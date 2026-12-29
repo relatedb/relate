@@ -35,6 +35,7 @@ use relate_core::{NodeId, Result, Value};
 use relate_ir::AggregateKind;
 
 use super::column_source::{self, GroupColumn};
+use super::ctx::ReadCtx;
 use super::VortexStore;
 use crate::eval::bytecode::{NodeBytecode, ZoneAnswer};
 use crate::eval::{extreme_offer, Extreme};
@@ -216,7 +217,10 @@ impl VortexStore {
             return Ok(true);
         }
         let parts = self.source.snapshot();
-        let located = self.source.locate(&parts, ids)?;
+        // The batch's one execution context: every kept group's predicate
+        // answer and operand decode shares it.
+        let mut read = ReadCtx::new();
+        let located = self.source.locate(&parts, ids, &mut read)?;
         if active.iter().any(|&index| located[index].is_none()) {
             return Ok(false);
         }
@@ -256,8 +260,15 @@ impl VortexStore {
             None => None,
         };
         for ((part, group), rows) in groups {
-            let Some(kept) =
-                self.kept_rows(&parts, part, group, &rows, pred, pred_keys.as_deref())?
+            let Some(kept) = self.kept_rows(
+                &parts,
+                part,
+                group,
+                &rows,
+                pred,
+                pred_keys.as_deref(),
+                &mut read,
+            )?
             else {
                 return Ok(false);
             };
@@ -282,7 +293,9 @@ impl VortexStore {
                     _ => None,
                 }) {
                     Some(columns) => {
-                        match self.key_count_rows(&parts, part, group, &kept, columns, residual)? {
+                        match self.key_count_rows(
+                            &parts, part, group, &kept, columns, residual, &mut read,
+                        )? {
                             Some(counts) => Some(counts),
                             None => return Ok(false),
                         }
@@ -304,7 +317,7 @@ impl VortexStore {
                     key_counts: key_counts.as_deref(),
                     agg_index,
                 };
-                if !self.fold_group(fold)? {
+                if !self.fold_group(fold, &mut read)? {
                     return Ok(false);
                 }
             }
@@ -382,6 +395,7 @@ impl VortexStore {
     /// predicate admits. `Ok(None)` declines: a predicate the zone map
     /// cannot settle and the vectorized evaluator does not answer leaves the
     /// batch to the decoded fold.
+    #[allow(clippy::too_many_arguments)]
     fn kept_rows(
         &self,
         parts: &column_source::Parts,
@@ -390,6 +404,7 @@ impl VortexStore {
         rows: &[(usize, usize)],
         pred: Option<(&NodeBytecode, &[Value])>,
         pred_keys: Option<&[(u32, Arc<str>)]>,
+        read: &mut ReadCtx,
     ) -> Result<Option<Vec<(usize, usize)>>> {
         let Some((pred, consts)) = pred else {
             return Ok(Some(rows.to_vec()));
@@ -397,7 +412,7 @@ impl VortexStore {
         let keys = pred_keys.expect("the predicate's keys resolve beside its presence");
         let group_rows = self.source.group_rows(parts, part, group)?;
         let answer = pred.zone_verdict(consts, |slot| {
-            self.group_zone(parts, part, group, group_rows, keys, slot)
+            self.group_zone(parts, part, group, group_rows, keys, slot, read)
         })?;
         match answer {
             Some(ZoneAnswer::NoRow) => {
@@ -406,7 +421,8 @@ impl VortexStore {
             }
             Some(ZoneAnswer::EveryRow) => Ok(Some(rows.to_vec())),
             Some(ZoneAnswer::Mixed) => {
-                let Some(answer) = self.group_answer(parts, part, group, keys, pred, consts)?
+                let Some(answer) =
+                    self.group_answer(parts, part, group, keys, pred, consts, read)?
                 else {
                     return Ok(None);
                 };
@@ -426,7 +442,7 @@ impl VortexStore {
     /// Fold one aggregate over one row group's kept rows into
     /// [`FoldGroup::results`]. `Ok(false)` declines the whole batch before
     /// anything lands.
-    fn fold_group(&self, fold: FoldGroup<'_>) -> Result<bool> {
+    fn fold_group(&self, fold: FoldGroup<'_>, read: &mut ReadCtx) -> Result<bool> {
         let FoldGroup {
             parts,
             dense,
@@ -473,7 +489,9 @@ impl VortexStore {
                     // zone table — the whole column's statistics are the one
                     // per-statement cost a small scattered batch must not pay.
                     if whole_group {
-                        if let Some(zone) = self.source.zone_in(parts, part, *kid, name, group)? {
+                        if let Some(zone) =
+                            self.source.zone_in(parts, part, *kid, name, group, read)?
+                        {
                             if zone.null_count == 0 {
                                 for &(index, _) in kept {
                                     let count = seat!(index, Count);
@@ -486,7 +504,8 @@ impl VortexStore {
                         }
                     }
                     if typed_column {
-                        let Some(column) = self.operand_column(parts, part, group, *kid, name)?
+                        let Some(column) =
+                            self.operand_column(parts, part, group, *kid, name, read)?
                         else {
                             return Ok(false);
                         };
@@ -501,7 +520,9 @@ impl VortexStore {
                         }
                         return Ok(true);
                     }
-                    let Some(cells) = self.kept_cells(parts, part, group, *kid, name, kept)? else {
+                    let Some(cells) =
+                        self.kept_cells(parts, part, group, *kid, name, kept, read)?
+                    else {
                         return Ok(false);
                     };
                     for (&(index, _), cell) in kept.iter().zip(cells) {
@@ -547,7 +568,7 @@ impl VortexStore {
                     FoldOperand::Column { kid, name } => {
                         if typed_column {
                             let Some(column) =
-                                self.operand_column(parts, part, group, *kid, name)?
+                                self.operand_column(parts, part, group, *kid, name, read)?
                             else {
                                 return Ok(false);
                             };
@@ -562,7 +583,8 @@ impl VortexStore {
                             }
                             return Ok(true);
                         }
-                        let Some(cells) = self.kept_cells(parts, part, group, *kid, name, kept)?
+                        let Some(cells) =
+                            self.kept_cells(parts, part, group, *kid, name, kept, read)?
                         else {
                             return Ok(false);
                         };
@@ -603,7 +625,7 @@ impl VortexStore {
                 // NaN-bearing float); a partial group decodes the column
                 // once and walks its kept cells.
                 if whole_group {
-                    if let Some(zone) = self.source.zone_in(parts, part, *kid, name, group)? {
+                    if let Some(zone) = self.source.zone_in(parts, part, *kid, name, group, read)? {
                         // The writer's float bound is not Cypher's ordering
                         // (a NaN sorts past infinity there and is excluded
                         // from the stored bound), so only the exactly
@@ -628,7 +650,8 @@ impl VortexStore {
                     // The kept cells read from the column's own typed buffer —
                     // never `Column::value_at` — so a folded extremum builds no
                     // property value beyond the group's one landed answer.
-                    let Some(column) = self.operand_column(parts, part, group, *kid, name)? else {
+                    let Some(column) = self.operand_column(parts, part, group, *kid, name, read)?
+                    else {
                         return Ok(false);
                     };
                     for &(index, row) in kept {
@@ -647,7 +670,8 @@ impl VortexStore {
                     }
                     return Ok(true);
                 }
-                let Some(cells) = self.kept_cells(parts, part, group, *kid, name, kept)? else {
+                let Some(cells) = self.kept_cells(parts, part, group, *kid, name, kept, read)?
+                else {
                     return Ok(false);
                 };
                 for (&(index, _), cell) in kept.iter().zip(cells) {
@@ -668,6 +692,7 @@ impl VortexStore {
     /// for a whole or contiguous slice, the kept cells for a scattered one —
     /// plus the caller's residual count. `Ok(None)` declines: a carried key
     /// missing from the part.
+    #[allow(clippy::too_many_arguments)]
     fn key_count_rows(
         &self,
         parts: &column_source::Parts,
@@ -676,6 +701,7 @@ impl VortexStore {
         kept: &[(usize, usize)],
         columns: &[column_source::RequestedKey],
         residual: &[u32],
+        read: &mut ReadCtx,
     ) -> Result<Option<Vec<i64>>> {
         let typed_column =
             kept.len() == self.source.group_rows(parts, part, group)? || contiguous_run(kept);
@@ -685,7 +711,8 @@ impl VortexStore {
             .collect();
         for (kid, name) in columns {
             if typed_column {
-                let Some(column) = self.operand_column(parts, part, group, *kid, name)? else {
+                let Some(column) = self.operand_column(parts, part, group, *kid, name, read)?
+                else {
                     return Ok(None);
                 };
                 for (slot, &(_, row)) in kept.iter().enumerate() {
@@ -695,7 +722,7 @@ impl VortexStore {
                 }
                 continue;
             }
-            let Some(cells) = self.kept_cells(parts, part, group, *kid, name, kept)? else {
+            let Some(cells) = self.kept_cells(parts, part, group, *kid, name, kept, read)? else {
                 return Ok(None);
             };
             for (slot, cell) in cells.into_iter().enumerate() {
@@ -711,6 +738,7 @@ impl VortexStore {
     /// and only the kept rows' cells materialized ([`ColumnSource::group_cells`]),
     /// never the group's whole typed column — the batch-read rule the `id(n)`
     /// list probes pin.
+    #[allow(clippy::too_many_arguments)]
     fn kept_cells(
         &self,
         parts: &column_source::Parts,
@@ -719,10 +747,11 @@ impl VortexStore {
         kid: u32,
         name: &str,
         kept: &[(usize, usize)],
+        read: &mut ReadCtx,
     ) -> Result<Option<Vec<Option<Value>>>> {
         let rows: Vec<usize> = kept.iter().map(|&(_, row)| row).collect();
         self.source
-            .group_cells(parts, part, group, GroupColumn::Key(kid, name), &rows)
+            .group_cells(parts, part, group, GroupColumn::Key(kid, name), &rows, read)
     }
 
     /// One aggregate operand's decoded column for a whole row group.
@@ -733,9 +762,10 @@ impl VortexStore {
         group: usize,
         kid: u32,
         name: &str,
+        read: &mut ReadCtx,
     ) -> Result<Option<Arc<Column>>> {
         self.source
-            .column_in(parts, part, group, GroupColumn::Key(kid, name))
+            .column_in(parts, part, group, GroupColumn::Key(kid, name), read)
     }
 
     /// Land every group's answer into the caller's seats. The seats'
