@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use relate_core::{Result, Value};
+use relate_core::{NodeId, Result, Value};
 use relate_ir::AggregateKind;
 
 use super::column_source::{self, GroupColumn};
@@ -53,6 +53,10 @@ use crate::group_key::GroupKey;
 fn contiguous_run(kept: &[(usize, usize)]) -> bool {
     column_source::contiguous(kept.iter().map(|&(_, row)| row))
 }
+
+mod column_key;
+#[cfg(feature = "test-hooks")]
+pub use column_key::{take_keyed_buckets_max, take_keyed_fold_ids_max};
 
 /// One aggregate's running answer for one group while the batch's row
 /// groups fold, before anything lands.
@@ -86,6 +90,13 @@ enum FoldOperand {
     RowCount,
     Column { kid: u32, name: Arc<str> },
     KeyCount(Arc<[column_source::RequestedKey]>),
+}
+
+/// The pushed fold's shared prelude: each aggregate operand resolved to its
+/// carried column, and the key-count operand's aligned residual counts.
+struct FoldPrelude<'r> {
+    operands: Vec<FoldOperand>,
+    residual: &'r [u32],
 }
 
 /// One row group's fold pass: the batch's snapshot, the caller's dense group
@@ -128,66 +139,20 @@ impl VortexStore {
         if !self.serves_at(ts) || self.has_delta() {
             return Ok(false);
         }
-        if aggs.is_empty()
-            || aggs.iter().any(|agg| {
-                !matches!(
-                    agg.kind,
-                    AggregateKind::Count
-                        | AggregateKind::Sum
-                        | AggregateKind::Avg
-                        | AggregateKind::Min
-                        | AggregateKind::Max
-                )
-            })
-        {
+        let Some(prelude) = self.fold_prelude(aggs, ids, residual_keys)? else {
             return Ok(false);
-        }
-        // The key-count operand's residual half is the caller's (the
-        // executor reads the compact records); a request that carries one
-        // without the other is a broken seam, never a silently zero count.
-        let key_count = aggs
-            .iter()
-            .any(|agg| matches!(agg.operand, PushedOperand::KeyCount));
-        let residual: &[u32] = match (key_count, residual_keys) {
-            (true, Some(residual)) if residual.len() == ids.len() => residual,
-            (false, None) => &[],
-            _ => {
-                return Err(relate_core::Error::internal(
-                    "a pushed fold's residual key counts must align with its key-count operand",
-                ))
-            }
         };
-        // Each aggregate operand resolves to this store's carried column
-        // once; a key the store does not carry declines the batch. A
-        // key-count operand resolves every carried column once per batch.
-        let mut key_columns: Option<Arc<[column_source::RequestedKey]>> = None;
-        let mut operands: Vec<FoldOperand> = Vec::with_capacity(aggs.len());
-        for agg in aggs {
-            operands.push(match agg.operand {
-                PushedOperand::RowCount => FoldOperand::RowCount,
-                PushedOperand::Column(kid) => match self.name(kid) {
-                    Some(name) if self.carries(kid) => FoldOperand::Column {
-                        kid: kid.raw(),
-                        name,
-                    },
-                    _ => return Ok(false),
-                },
-                PushedOperand::KeyCount => {
-                    FoldOperand::KeyCount(Arc::clone(key_columns.get_or_insert_with(|| {
-                        self.keys()
-                            .iter()
-                            .filter_map(|&kid| self.name(kid).map(|name| (kid.raw(), name)))
-                            .collect()
-                    })))
-                }
-            });
-        }
+        let FoldPrelude { operands, residual } = prelude;
         // The grouping: one dense group id per row, and — in the values
         // mode — the distinct key values in first-seen order.
         let mut dense: Vec<u32> = vec![0; ids.len()];
         let mut value_groups: Option<Vec<Vec<Value>>> = None;
         match key {
             GroupKeySource::None => {}
+            // The carried-column key source answers through
+            // [`Self::column_key_batch`] (it needs the caller's per-cell
+            // landing, not a dense slot table), never this landing fold.
+            GroupKeySource::Column(_) => return Ok(false),
             GroupKeySource::Ids(slots) => {
                 if slots.len() != ids.len() {
                     return Err(relate_core::Error::internal(
@@ -345,6 +310,72 @@ impl VortexStore {
             }
         }
         self.land(&results, aggs, sink, &value_groups)
+    }
+
+    /// The pushed fold's shared prelude: the admissible aggregate kinds, the
+    /// key-count operand's aligned residual counts, and each operand's
+    /// resolved carried column. `None` declines the batch.
+    fn fold_prelude<'r>(
+        &self,
+        aggs: &[PushedAgg],
+        ids: &[NodeId],
+        residual_keys: Option<&'r [u32]>,
+    ) -> Result<Option<FoldPrelude<'r>>> {
+        if aggs.is_empty()
+            || aggs.iter().any(|agg| {
+                !matches!(
+                    agg.kind,
+                    AggregateKind::Count
+                        | AggregateKind::Sum
+                        | AggregateKind::Avg
+                        | AggregateKind::Min
+                        | AggregateKind::Max
+                )
+            })
+        {
+            return Ok(None);
+        }
+        // The key-count operand's residual half is the caller's (the
+        // executor reads the compact records); a request that carries one
+        // without the other is a broken seam, never a silently zero count.
+        let key_count = aggs
+            .iter()
+            .any(|agg| matches!(agg.operand, PushedOperand::KeyCount));
+        let residual: &[u32] = match (key_count, residual_keys) {
+            (true, Some(residual)) if residual.len() == ids.len() => residual,
+            (false, None) => &[],
+            _ => {
+                return Err(relate_core::Error::internal(
+                    "a pushed fold's residual key counts must align with its key-count operand",
+                ))
+            }
+        };
+        // Each aggregate operand resolves to this store's carried column
+        // once; a key the store does not carry declines the batch. A
+        // key-count operand resolves every carried column once per batch.
+        let mut key_columns: Option<Arc<[column_source::RequestedKey]>> = None;
+        let mut operands: Vec<FoldOperand> = Vec::with_capacity(aggs.len());
+        for agg in aggs {
+            operands.push(match agg.operand {
+                PushedOperand::RowCount => FoldOperand::RowCount,
+                PushedOperand::Column(kid) => match self.name(kid) {
+                    Some(name) if self.carries(kid) => FoldOperand::Column {
+                        kid: kid.raw(),
+                        name,
+                    },
+                    _ => return Ok(None),
+                },
+                PushedOperand::KeyCount => {
+                    FoldOperand::KeyCount(Arc::clone(key_columns.get_or_insert_with(|| {
+                        self.keys()
+                            .iter()
+                            .filter_map(|&kid| self.name(kid).map(|name| (kid.raw(), name)))
+                            .collect()
+                    })))
+                }
+            });
+        }
+        Ok(Some(FoldPrelude { operands, residual }))
     }
 
     /// One row group's kept rows — the `(batch row, kept)` pairs the

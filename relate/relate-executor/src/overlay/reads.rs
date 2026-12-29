@@ -28,6 +28,23 @@ pub fn take_prefetched_ids() -> usize {
     PREFETCHED_IDS.with(|count| count.replace(0))
 }
 
+// The ids the whole-node batch read has served — the test counter proving a
+// store-off statement reads each row's node directly, never through a batch
+// read. Process-wide because the read may run on a lane worker; the tests
+// that take it run in a binary of their own, so no sibling's reads can land
+// in the window.
+#[cfg(feature = "test-hooks")]
+static NODES_BATCH_READS: relate_core::atomic64::AtomicU64 =
+    relate_core::atomic64::AtomicU64::new(0);
+
+/// Take the whole-node batch read's id count, resetting it — the test
+/// reader.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn take_nodes_batch_reads() -> u64 {
+    NODES_BATCH_READS.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// One candidate node as the scan-predicate check reads it: the write
 /// scratch's materialized copy (string-keyed), or the snapshot's live
 /// record (interned ids). The two arms carry the same facts — labels and
@@ -692,7 +709,10 @@ impl ExecGraph<'_> {
     /// materialize the node twice and hold a one-entry `HashMap` for the
     /// statement's whole-node read.
     pub(crate) fn prefetch_nodes(&self, ids: &[NodeId]) -> Result<()> {
-        if ids.len() < 2 {
+        // The prefetch is the attached store's capability: without one the
+        // per-row read is the same compact read the map would ride, so the
+        // store-off arm keeps no map (the store-free engine's shape).
+        if ids.len() < 2 || self.resolved_store().is_none() {
             *self.prefetched_nodes.borrow_mut() = None;
             return Ok(());
         }
@@ -717,6 +737,8 @@ impl ExecGraph<'_> {
 
     /// The base whole-node batch read, bypassing the chunk map.
     fn nodes_batch_uncached(&self, ids: &[NodeId]) -> Result<Vec<Option<Node>>> {
+        #[cfg(feature = "test-hooks")]
+        NODES_BATCH_READS.fetch_add(ids.len() as u64, std::sync::atomic::Ordering::Relaxed);
         if self.has_write_overlay() {
             return Ok(ids.iter().map(|&id| self.node(id)).collect());
         }

@@ -88,6 +88,13 @@ pub(crate) enum GroupKeySource<'a> {
     None,
     Ids(&'a [u32]),
     Values(&'a [Value]),
+    /// One carried key column the store groups by itself, per row group:
+    /// the caller names the column and the store returns each distinct
+    /// cell with its aggregate partials ([`PropStore::fold_keyed_column`]).
+    /// The caller maps a cell to its Cypher key (the property itself, a
+    /// literal `substring` of it, or an expression over it) once per
+    /// distinct cell — never per row.
+    Column(PropKeyId),
 }
 
 /// What one pushed aggregate folds per row: the row itself, one carried
@@ -161,6 +168,12 @@ pub(crate) enum PushedFold {
     },
 }
 
+/// One carried-column fold's answers: each distinct key cell with its
+/// aggregate partials aligned to the request's aggregates (`None` where the
+/// fold has nothing to land — an all-null extremum or sum).
+#[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+pub(crate) type PushedKeyedAnswers = Vec<(Value, Vec<Option<PushedFold>>)>;
+
 /// The property-read contract the executor's read boundary dispatches to.
 pub(crate) trait PropStore: Send + Sync + std::fmt::Debug {
     /// Batched row read: for each id, the values of `kids` in order
@@ -208,6 +221,21 @@ pub(crate) trait PropStore: Send + Sync + std::fmt::Debug {
     /// failure.
     #[allow(dead_code)]
     fn fold(&self, req: FoldRequest<'_>, sink: &mut TableStorage) -> Result<bool>;
+
+    /// [`Self::fold`] for a [`GroupKeySource::Column`] request: the tier
+    /// groups the masked rows of `req.ids` by `key`'s encoded column per
+    /// row group and answers, per distinct cell, that cell's aggregate
+    /// partials — no per-row key materialization and no per-row store read.
+    /// The caller maps each answered cell to its Cypher group key and lands
+    /// the partials through its accumulators' own arithmetic. `Ok(None)` =
+    /// decline (the request does not name a column key, or the shape is
+    /// outside the column arithmetic), and the caller runs its decoded
+    /// fold; `Err` is a decode failure. The answer is bounded by the
+    /// batch's distinct cells, never the statement's key cardinality.
+    #[allow(dead_code)]
+    fn fold_keyed_column(&self, _req: FoldRequest<'_>) -> Result<Option<PushedKeyedAnswers>> {
+        Ok(None)
+    }
 
     /// `=` / `IN` rows over the store's column for `kid`, capped at
     /// `cap + 1`, **ascending and deduplicated** — the shape the engine's

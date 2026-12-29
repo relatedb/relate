@@ -52,6 +52,9 @@ use column_source::ColumnSource;
 mod columns;
 mod filter;
 mod fold;
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use fold::{take_keyed_buckets_max, take_keyed_fold_ids_max};
 mod row_group;
 
 use row_group::RowGroupTable;
@@ -561,6 +564,22 @@ impl PropStore for VortexStore {
             note_store_fold();
         }
         Ok(answered)
+    }
+
+    // One carried key column's per-group aggregate answers: the store groups
+    // its encoded cells itself, so a keyed aggregate costs one answer per
+    // distinct cell of the batch and no per-row key read.
+    fn fold_keyed_column(
+        &self,
+        req: super::prop_store::FoldRequest<'_>,
+    ) -> Result<Option<super::prop_store::PushedKeyedAnswers>> {
+        let answers = self.column_key_batch(req)?;
+        if answers.is_some() {
+            self.source.note_fold_pushed();
+            #[cfg(feature = "test-hooks")]
+            note_store_fold();
+        }
+        Ok(answers)
     }
 
     /// The store's PROFILE engagement counters (ADR-1065): the pushed

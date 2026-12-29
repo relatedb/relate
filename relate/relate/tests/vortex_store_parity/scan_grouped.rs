@@ -104,11 +104,10 @@ const SHAPES: [(&str, Pinned); 11] = [
 const USER_GROUPS: u64 = 12;
 
 /// Every grouped label-scan shape answers store-on exactly as store-off on
-/// a fresh pair of opens, and the store-on side reads each carried grouping
-/// key from the encoded column: one key-column batch read per scan batch, no
-/// store point read, no ascending-cursor cell, and a key read that decodes
-/// at most one typed column per touched row group (the typed buffer, never a
-/// per-cell value).
+/// a fresh pair of opens, and the store-on side groups by the carried key
+/// column's encoded cells: one typed decode per touched row group, no
+/// per-row key batch read, no store point read, no ascending-cursor cell,
+/// and no per-cell value.
 #[test]
 fn grouped_label_scans_read_the_store_columns_and_match_store_off() {
     let _exclusive = exclusive();
@@ -120,12 +119,14 @@ fn grouped_label_scans_read_the_store_columns_and_match_store_off() {
 
     for (statement, pinned) in SHAPES {
         let _ = relate_executor::take_grouped_key_column_reads();
+        let _ = relate_executor::take_column_fold_answers();
         let _ = relate_executor::take_vortex_point_reads();
         let _ = relate_executor::take_vortex_cursor_hits();
         let before = counters(&on_db);
         let answer = rows(&mut on, statement);
         let after = counters(&on_db);
         let key_reads = relate_executor::take_grouped_key_column_reads();
+        let column_answers = relate_executor::take_column_fold_answers();
         let point_reads = relate_executor::take_vortex_point_reads();
         let cursor_hits = relate_executor::take_vortex_cursor_hits();
         assert_eq!(
@@ -142,41 +143,58 @@ fn grouped_label_scans_read_the_store_columns_and_match_store_off() {
             "a grouped label scan reads no ascending-cursor cell: {statement}"
         );
         match pinned {
-            Pinned::Column(keys) => {
+            pinned @ (Pinned::Column(_) | Pinned::Fold) => {
                 assert!(
-                    key_reads > 0,
-                    "the grouped key took the store's column path: {statement}"
+                    column_answers > 0,
+                    "the grouped key took the store's carried-column fold: {statement}"
+                );
+                assert_eq!(
+                    key_reads, 0,
+                    "the carried-column fold replaces the per-row key read: {statement}"
                 );
                 assert_eq!(
                     after.decoded_cells - before.decoded_cells,
                     0,
                     "a typed key column reads the group buffer, not cells: {statement}"
                 );
+                let bound = match pinned {
+                    Pinned::Column(keys) => keys,
+                    Pinned::Fold => 3,
+                    Pinned::Physical => unreachable!(),
+                };
                 assert!(
-                    after.chunk_decodes - before.chunk_decodes <= USER_GROUPS * keys,
+                    after.chunk_decodes - before.chunk_decodes <= USER_GROUPS * bound,
                     "one typed decode per touched row group per key ({USER_GROUPS} groups, \
-                     {keys} keys), got {} on {statement}",
+                     {bound} keys), got {} on {statement}",
                     after.chunk_decodes - before.chunk_decodes
                 );
             }
-            Pinned::Fold => assert!(
-                key_reads > 0,
-                "the grouped key took the store's column path: {statement}"
-            ),
-            Pinned::Physical => assert_eq!(
-                key_reads, 0,
-                "the physical grouped count answers through its own operator: {statement}"
-            ),
+            Pinned::Physical => {
+                assert_eq!(
+                    column_answers, 0,
+                    "the physical grouped count answers through its own operator: {statement}"
+                );
+                assert_eq!(
+                    key_reads, 0,
+                    "the physical grouped count answers through its own operator: {statement}"
+                );
+            }
         }
     }
 
     // The store-off arm opens no store, so it never takes the column path.
     let _ = relate_executor::take_grouped_key_column_reads();
+    let _ = relate_executor::take_column_fold_answers();
     let _ = rows(&mut off, SHAPES[0].0);
     assert_eq!(
         relate_executor::take_grouped_key_column_reads(),
         0,
         "the store-off arm answered a grouped scan through the store's columns"
+    );
+    assert_eq!(
+        relate_executor::take_column_fold_answers(),
+        0,
+        "the store-off arm answered a grouped scan through the carried-column fold"
     );
 }
 
@@ -194,6 +212,7 @@ fn a_residual_grouping_key_declines_the_column_path_but_matches() {
     const STATEMENT: &str = "MATCH (u:User) RETURN u.m AS m, count(*) AS c ORDER BY m";
 
     let _ = relate_executor::take_grouped_key_column_reads();
+    let _ = relate_executor::take_column_fold_answers();
     let answer = rows(&mut on, STATEMENT);
     assert_eq!(
         answer,
@@ -204,6 +223,11 @@ fn a_residual_grouping_key_declines_the_column_path_but_matches() {
         relate_executor::take_grouped_key_column_reads(),
         0,
         "a residual key is never read from a store column"
+    );
+    assert_eq!(
+        relate_executor::take_column_fold_answers(),
+        0,
+        "a residual key never reaches the carried-column fold"
     );
 }
 

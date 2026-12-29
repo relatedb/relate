@@ -66,6 +66,9 @@ impl<'a> Refresh<'a> {
         let Refresh::Materialize(cache) = self else {
             return Ok(());
         };
+        if !MaterializeCache::prefetch_applies(graph) {
+            return Ok(());
+        }
         let mut ids = Vec::new();
         for row in rows {
             for (_, slot) in class.value_items() {
@@ -106,16 +109,21 @@ impl<'a> Refresh<'a> {
         };
         // One whole-node read for every node the sweep will refresh (the batch
         // of `RETURN n`), so the per-value walk reads a refreshed node instead
-        // of a single-id batch read per row.
-        let mut ids = Vec::new();
-        for row in rows.iter() {
-            for (key, value) in row.iter() {
-                if !graph.is_internal_key(key) {
-                    MaterializeCache::collect_node_ids(value, &mut ids);
+        // of a whole-node read per row. The sweep is the attached store's
+        // capability: with no store serving the statement the per-value walk
+        // reads the compact node directly, so the id collection would only
+        // allocate a buffer for the same reads.
+        if MaterializeCache::prefetch_applies(graph) {
+            let mut ids = Vec::new();
+            for row in rows.iter() {
+                for (key, value) in row.iter() {
+                    if !graph.is_internal_key(key) {
+                        MaterializeCache::collect_node_ids(value, &mut ids);
+                    }
                 }
             }
+            cache.prefetch_nodes(graph, &ids)?;
         }
-        cache.prefetch_nodes(graph, &ids)?;
         for row in rows {
             for (key, value) in row.iter_mut() {
                 if !graph.is_internal_key(key) {
