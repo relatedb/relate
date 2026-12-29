@@ -328,7 +328,7 @@ fn the_recognizer_admits_its_shapes_and_declines_near_misses() {
         "MATCH (n:P) WHERE n.age IS NOT NULL RETURN count(*)",
         "MATCH (n:P) WHERE n.age IS NOT NULL RETURN count(n.age)",
         "MATCH (n:P) WHERE n.age IS NOT NULL AND n.other = 1 RETURN min(n.age), max(n.age)",
-        "MATCH (n:P) WHERE n.age IS NOT NULL AND n.age > 10 RETURN count(DISTINCT n.age)",
+        "MATCH (n:P) WHERE n.age IS NOT NULL AND n.other > 10 RETURN count(DISTINCT n.age)",
         "MATCH (n:P) RETURN count(DISTINCT n.age) ORDER BY count(DISTINCT n.age)",
         "MATCH (n:P) RETURN count(DISTINCT n.age) LIMIT 1",
         "MATCH (n:P) RETURN min(n.age), max(n.score)",
@@ -669,6 +669,37 @@ fn distinct_count_from_range_index_keys() {
     assert_eq!(got, vec![vec![Value::Int(32)]]);
     assert_eq!(got, scan_answer(&view, q));
 
+    // Bounded windows (closed, half-open, exclusive, empty, reversed
+    // operands, inline WHERE, mixed with the null guard) equal the scan:
+    for (pred, expected) in [
+        ("n.val >= 2 AND n.val <= 6", 5),
+        ("n.val >= 2 AND n.val < 7", 5),
+        ("n.val > 2 AND n.val < 6", 3),
+        ("n.val > 2 AND n.val <= 6", 4),
+        ("n.val >= 30", 2),
+        ("n.val < 3", 3),
+        ("n.val = 5", 1),
+        ("2 <= n.val AND 6 >= n.val", 5),
+        ("n.val IS NOT NULL AND n.val >= 30", 2),
+        ("n.val > 22 AND n.val <= 22", 0),
+        ("n.val > 6 AND n.val < 2", 0),
+        ("n.val > 100", 0),
+    ] {
+        let query = format!("MATCH (n:T) WHERE {pred} RETURN count(DISTINCT n.val)");
+        let got = index_answer(&view, &query).expect("bounded distinct count must engage");
+        assert_eq!(got, vec![vec![Value::Int(expected)]], "{pred}");
+        assert_eq!(got, scan_answer(&view, &query), "{pred}");
+    }
+    let inline = "MATCH (n:T WHERE n.val >= 2 AND n.val <= 6) RETURN count(DISTINCT n.val)";
+    let got = index_answer(&view, inline).expect("inline bounded distinct count must engage");
+    assert_eq!(got, vec![vec![Value::Int(5)]]);
+    assert_eq!(got, scan_answer(&view, inline));
+    // A predicate on another property or a non-bound shape declines:
+    for pred in ["n.other > 5", "n.val >= 2 AND n.other > 5", "n.val <> 3"] {
+        let query = format!("MATCH (n:T) WHERE {pred} RETURN count(DISTINCT n.val)");
+        assert!(index_answer(&view, &query).is_none(), "{pred}");
+    }
+
     // With WHERE n.val IS NOT NULL:
     let q_guarded = "MATCH (n:T) WHERE n.val IS NOT NULL RETURN count(DISTINCT n.val)";
     let got_guarded = index_answer(&view, q_guarded).expect("guarded distinct count must engage");
@@ -861,22 +892,36 @@ fn distinct_count_differential_oracle() {
 
         let q = "MATCH (n:Diff) RETURN count(DISTINCT n.val)";
         let q_guarded = "MATCH (n:Diff) WHERE n.val IS NOT NULL RETURN count(DISTINCT n.val)";
-
-        let (ans_on, ans_on_guarded) = {
-            let _guard = super::index_aggregates::with_distinct_count_enabled(true);
+        // A window whose literals are of the dataset's key family, plus one of
+        // the other family (declines or matches), so the bound is exercised
+        // over Int, String and mixed-type data alike.
+        let (lo, hi) = (rng.below(8), 4 + rng.below(12));
+        let windows: Vec<String> = [
+            format!("n.val >= {lo} AND n.val <= {hi}"),
+            format!("n.val > {lo} AND n.val < {hi}"),
+            format!("n.val >= 'str_{lo}' AND n.val < 'str_{hi}'"),
+            format!("n.val > {hi}"),
+        ]
+        .into_iter()
+        .map(|w| format!("MATCH (n:Diff) WHERE {w} RETURN count(DISTINCT n.val)"))
+        .collect();
+        let run = |on: bool| {
+            let _guard = super::index_aggregates::with_distinct_count_enabled(on);
             let view = ExecGraph::read(&g);
-            let r1 = exec_cypher_on(&view, q).rows;
-            let r2 = exec_cypher_on(&view, q_guarded).rows;
-            (r1, r2)
+            let mut rows = vec![
+                exec_cypher_on(&view, q).rows,
+                exec_cypher_on(&view, q_guarded).rows,
+            ];
+            rows.extend(windows.iter().map(|w| exec_cypher_on(&view, w).rows));
+            rows
         };
-
-        let (ans_off, ans_off_guarded) = {
-            let _guard = super::index_aggregates::with_distinct_count_enabled(false);
-            let view = ExecGraph::read(&g);
-            let r1 = exec_cypher_on(&view, q).rows;
-            let r2 = exec_cypher_on(&view, q_guarded).rows;
-            (r1, r2)
-        };
+        let (on_rows, off_rows) = (run(true), run(false));
+        assert_eq!(
+            on_rows, off_rows,
+            "round {round}: windowed count(DISTINCT) ON vs OFF mismatch"
+        );
+        let (ans_on, ans_on_guarded) = (on_rows[0].clone(), on_rows[1].clone());
+        let (ans_off, ans_off_guarded) = (off_rows[0].clone(), off_rows[1].clone());
 
         assert_eq!(
             ans_on, ans_off,

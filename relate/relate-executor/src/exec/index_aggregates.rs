@@ -5,12 +5,13 @@
 //! RETURN min(n.p), max(n.p)` (REL8-3766). Declared beside
 //! `index_aggregates_tests`.
 //!
-//! [`recognize`] decides the shape in one three-rung ladder — unfiltered
-//! [`grouped_shape`], unfiltered [`folds_shape`], and bounded range extrema
-//! over a pure conjunctive interval on `n.p` (every decline is `None`, the
-//! scan answers); the answerers read the graph's posting reads
+//! [`recognize`] decides the shape in one four-rung ladder — low-cardinality
+//! `count(DISTINCT n.p)` over an optional pure range window (ADR-1019),
+//! unfiltered [`grouped_shape`], unfiltered [`folds_shape`], and bounded
+//! range extrema over a pure conjunctive interval on `n.p` (every decline is
+//! `None`, the scan answers); the answerers read the graph's posting reads
 //! (`range_extremum_at`, `range_extremum_in_window_at`,
-//! `for_each_posted_value_at`), which check every posted id against the
+//! `repeated_key_walk`, `for_each_posted_value_at`), which check every posted id against the
 //! statement's snapshot and never build a pair, and fold into the shared
 //! charged group table. The eligibility gate (view exactness, one unbound
 //! seed row) is the ladder's — [`stats_short_circuit`](super::stats_short_circuit)
@@ -59,8 +60,9 @@ pub(super) enum Shape<'a> {
     },
     /// Unfiltered `min`/`max`/`count` of `n.key`: one row.
     Folds(Vec<FoldItem>),
-    /// One unfiltered count of distinct non-null property values.
-    DistinctCount,
+    /// Count of distinct non-null property values inside the validated key
+    /// window (both ends `Open` when unfiltered).
+    DistinctCount(RangeWindow),
     /// Windowed `min`/`max` of `n.key` over a pure range interval: one row
     /// (REL8-3766 / GitHub #2109).
     BoundedExtrema {
@@ -180,7 +182,10 @@ fn folds_shape<'a>(
 /// Recognize the shape: exactly `[Match, Return]` (the `MATCH` half is
 /// [`match_return_pattern_with_where`]); the MATCH is the plain one-node
 /// single-label pattern ([`single_label_node_with_where`]) with a bound
-/// variable; the RETURN has no DISTINCT or explicit grouping and is:
+/// variable; the RETURN has no `RETURN DISTINCT` or explicit grouping and is
+/// (in the order tried):
+/// - `count(DISTINCT n.p)` over an optional pure range window on `n.p`, behind
+///   the low-cardinality key-walk gate (ADR-1019),
 /// - unfiltered `n.p` beside one node count ([`grouped_shape`]),
 /// - unfiltered `min(n.p)`/`max(n.p)`/`count(n.p)` over one property with no
 ///   ordering or paging ([`folds_shape`]), or
@@ -236,16 +241,19 @@ pub(super) fn recognize<'a>(
         if !index_distinct_count_enabled() {
             return None;
         }
-        let mut c = conjuncts.clone();
-        c.retain(|expr| !relate_ir::is_not_null_guard(expr, var, key));
-        c.is_empty().then_some(key)
+        let window = if conjuncts.is_empty() {
+            RangeWindow::open()
+        } else {
+            RangeWindow::from_filter_conjuncts(var, key, conjuncts.iter().copied(), params)?
+        };
+        Some((key, window))
     });
     let grouped = conjuncts
         .is_empty()
         .then(|| grouped_shape(var, items, order, skip.as_ref(), limit.as_ref()))
         .flatten();
-    let (key, shape) = if let Some(key) = distinct {
-        (key, Shape::DistinctCount)
+    let (key, shape) = if let Some((key, window)) = distinct {
+        (key, Shape::DistinctCount(window))
     } else if let Some((count_at, key, page)) = grouped {
         (key, Shape::Grouped { count_at, page })
     } else {
@@ -306,17 +314,24 @@ pub(super) fn index_aggregates_result(
     // The shape's reads, before any emission: the one-row fold/extremum
     // answer, or the grouped rows with their page.
     let Some(read) = (match shape {
-        Shape::DistinctCount => {
-            if !index_distinct_count_enabled() || graph.has_property_defaults() {
+        Shape::DistinctCount(window) => {
+            if graph.has_property_defaults() {
                 return Ok(None);
             }
-            let Some(total) = graph.base().windowed_stats_count(
-                || graph.sees_exact_base_stats(),
+            let Some(total) = super::count_stats::exact_stats_count(
+                graph,
                 crate::graph::CountProbe::Label(label.clone()),
             ) else {
                 return Ok(None);
             };
-            let Some(mut walk) = graph.base().repeated_key_walk(&label, &key, ts, total) else {
+            let Some(mut walk) = graph.base().repeated_key_walk(
+                &label,
+                &key,
+                ts,
+                total,
+                &window.lower,
+                &window.upper,
+            ) else {
                 return Ok(None);
             };
             let mut count = 0u64;

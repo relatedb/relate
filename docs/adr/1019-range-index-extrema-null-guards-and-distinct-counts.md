@@ -65,3 +65,7 @@ Differential tests generate random datasets with varying cardinalities, null rat
 - Low-cardinality `count(DISTINCT n.p)` over indexed properties completes in time proportional to the number of distinct values rather than total labeled nodes.
 - High-cardinality datasets (`keys > total / 4`), mixed property types, floats, and views with in-flight transactions or property defaults decline cleanly to the general scan path with zero wrong answers.
 - The diagnostic switch `RELATE_INDEX_DISTINCT_COUNT` allows instant rollback to the general path in production if needed.
+
+## Later references
+
+- [ADR-1075](./1075-bounded-window-distinct-counts-from-range-index-keys.md) widens the `count(DISTINCT n.p)` shape of section 2 from "no additional filters" to a validated range window on `n.p`; the gate, switch, differential regime and fallback are unchanged.

@@ -312,6 +312,14 @@ pub(super) struct RangeWindow {
 }
 
 impl RangeWindow {
+    /// The window that bounds neither end.
+    pub(super) fn open() -> Self {
+        RangeWindow {
+            lower: OrderedWalkStart::Open,
+            upper: OrderedWalkStart::Open,
+        }
+    }
+
     /// Parse a non-empty slice of conjunctive predicates whose EVERY conjunct
     /// bounds `(var, key)` against an `Int` or `String` literal/parameter via
     /// `<`, `<=`, `>`, `>=`, or `=`. Returns `None` if any conjunct is outside
@@ -350,24 +358,23 @@ impl RangeWindow {
     /// `[Open, Open]`. Returns `None` if `conjuncts` is empty, if any conjunct
     /// references another property or is outside the bound/null-guard
     /// vocabulary, or if lower and upper bounds mix value families.
-    pub(super) fn from_filter_conjuncts(
+    pub(super) fn from_filter_conjuncts<'a>(
         var: &SmallName,
         key: &SmallName,
-        conjuncts: &[Expr],
+        conjuncts: impl IntoIterator<Item = &'a Expr>,
         params: &BTreeMap<String, Value>,
     ) -> Option<Self> {
-        if conjuncts.is_empty() {
-            return None;
-        }
+        let mut any = false;
         let bounds: Vec<&Expr> = conjuncts
-            .iter()
+            .into_iter()
+            .inspect(|_| any = true)
             .filter(|c| !is_not_null_guard(c, var, key))
             .collect();
+        if !any {
+            return None;
+        }
         if bounds.is_empty() {
-            Some(RangeWindow {
-                lower: OrderedWalkStart::Open,
-                upper: OrderedWalkStart::Open,
-            })
+            Some(Self::open())
         } else {
             Self::from_conjuncts(var, key, &bounds, params)
         }

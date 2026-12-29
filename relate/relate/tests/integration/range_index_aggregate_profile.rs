@@ -149,3 +149,80 @@ fn distinct_count_profile_plan_shape_and_perturbations() {
         assert!(find_node(t, "NodeByLabelScan").is_some());
     }
 }
+
+/// Windowed `count(DISTINCT)` (ADR-1019): the interval reads the RANGE index's
+/// live keys inside `[lo, hi]` without a distinct set. Ordinary runs read the
+/// index once; `PROFILE` bypasses the shortcut (the general plan runs, whose
+/// own range seek also counts a read) and lands every spelling of the window
+/// on the same plan.
+#[test]
+fn bounded_distinct_count_reads_the_window_and_profile_bypasses_it() {
+    let mut conn = connection();
+    conn.query("CREATE RANGE INDEX win_k FOR (n:Win) ON (n.k)")
+        .unwrap();
+    conn.query("UNWIND range(1, 400) AS i CREATE (:Win {k: i % 16}), (:Win {k: null})")
+        .unwrap();
+
+    let mut params = BTreeMap::new();
+    params.insert("lo".to_string(), Value::Int(2));
+    params.insert("hi".to_string(), Value::Int(6));
+
+    // (query, expected distinct keys): closed, half-open, exclusive, empty,
+    // reversed operands, inline WHERE, `$param` vs literal.
+    let cases: [(&str, i64); 8] = [
+        (
+            "MATCH (n:Win) WHERE n.k >= 2 AND n.k <= 6 RETURN count(DISTINCT n.k)",
+            5,
+        ),
+        (
+            "MATCH (n:Win) WHERE n.k >= $lo AND n.k <= $hi RETURN count(DISTINCT n.k)",
+            5,
+        ),
+        (
+            "MATCH (n:Win) WHERE 6 >= n.k AND 2 <= n.k RETURN count(DISTINCT n.k)",
+            5,
+        ),
+        (
+            "MATCH (n:Win WHERE n.k >= 2 AND n.k <= 6) RETURN count(DISTINCT n.k)",
+            5,
+        ),
+        (
+            "MATCH (n:Win) WHERE n.k >= 2 AND n.k < 6 RETURN count(DISTINCT n.k)",
+            4,
+        ),
+        (
+            "MATCH (n:Win) WHERE n.k > 2 AND n.k < 6 RETURN count(DISTINCT n.k)",
+            3,
+        ),
+        (
+            "MATCH (n:Win) WHERE n.k >= 12 RETURN count(DISTINCT n.k)",
+            4,
+        ),
+        (
+            "MATCH (n:Win) WHERE n.k > 6 AND n.k < 2 RETURN count(DISTINCT n.k)",
+            0,
+        ),
+    ];
+    let mut profiled_leaves = Vec::new();
+    for (query, expected) in cases {
+        let rows = vec![vec![Value::Int(expected)]];
+
+        let before = index_read_count(&mut conn, "win_k");
+        let res = conn.query_with_params(query, params.clone()).expect(query);
+        let after = index_read_count(&mut conn, "win_k");
+        assert_eq!(res.rows, rows, "{query}");
+        assert_eq!(after - before, 1, "{query}: one RANGE index key-walk read");
+
+        let profiled = conn
+            .query_with_params(&format!("PROFILE {query}"), params.clone())
+            .expect(query);
+        assert_eq!(profiled.rows, rows, "PROFILE {query}");
+        let tree = plan(&profiled);
+        assert_eq!(tree.operator, "EagerAggregation", "{query}");
+        profiled_leaves.push(tree.children[0].operator.clone());
+    }
+    assert!(
+        profiled_leaves.windows(2).all(|w| w[0] == w[1]),
+        "every spelling lands on the same plan: {profiled_leaves:?}"
+    );
+}
