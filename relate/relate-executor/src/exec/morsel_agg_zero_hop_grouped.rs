@@ -529,7 +529,9 @@ fn slot_for_ref<'t>(
 /// How one row's `substring` key was read: already sliced, or the raw value
 /// the builtin's rules still apply to.
 enum Substring<'a> {
-    Part(&'a str),
+    /// The slice's bytes: UTF-8 by construction (a char-boundary slice of a
+    /// record string, or ASCII year digits), validated only if dereferenced.
+    Part(&'a [u8]),
     Raw(ValueRef<'a>),
 }
 
@@ -641,10 +643,7 @@ fn try_eval_surviving_batch_guarded(
                     let read = match substring_kid {
                         None => Substring::Raw(ValueRef::Null),
                         Some(_) if block.is_valid(at) => {
-                            let part = utf8_char_range(block.value(at), *start, span);
-                            Substring::Part(
-                                std::str::from_utf8(part).expect("record strings are UTF-8"),
-                            )
+                            Substring::Part(utf8_char_range(block.value(at), *start, span))
                         }
                         Some(_) => {
                             let (miss_row, slot) = block.misses()[miss_at];
@@ -653,10 +652,7 @@ fn try_eval_surviving_batch_guarded(
                             match slot.civil_year() {
                                 Some(digits) if end <= 4 => {
                                     year = digits;
-                                    let part = &year[(*start).min(4)..end];
-                                    Substring::Part(
-                                        std::str::from_utf8(part).expect("year digits are ASCII"),
-                                    )
+                                    Substring::Part(&year[(*start).min(4)..end])
                                 }
                                 _ => Substring::Raw(slot.value()),
                             }
@@ -665,7 +661,7 @@ fn try_eval_surviving_batch_guarded(
                     match read {
                         Substring::Part(part) => slot_for_ref(
                             graph,
-                            &ValueRef::Str(StrRef::Record(part.as_bytes())),
+                            &ValueRef::Str(StrRef::Record(part)),
                             aggs,
                             scratch,
                             &mut table.storage,
