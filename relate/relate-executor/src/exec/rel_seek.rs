@@ -58,16 +58,28 @@ pub(crate) enum RelAnchors {
 }
 
 impl RelAnchors {
-    pub(crate) fn starts(self) -> impl Iterator<Item = NodeId> {
-        let (buf, len) = match self {
-            Self::One(a) => ([a, a], 1),
-            Self::Two(a, b) => ([a, b], 2),
-        };
-        buf.into_iter().take(len)
+    pub(crate) fn to_vec(self) -> Vec<NodeId> {
+        self.filter_to_vec(|_| true)
     }
 
-    pub(crate) fn to_vec(self) -> Vec<NodeId> {
-        self.starts().collect()
+    /// Filter anchors into an exact-capacity `Vec` (zero allocation when empty,
+    /// capacity 1 for a single survivor).
+    pub(crate) fn filter_to_vec(self, mut keep: impl FnMut(NodeId) -> bool) -> Vec<NodeId> {
+        match self {
+            Self::One(a) => {
+                if keep(a) {
+                    vec![a]
+                } else {
+                    Vec::new()
+                }
+            }
+            Self::Two(a, b) => match (keep(a), keep(b)) {
+                (true, true) => vec![a, b],
+                (true, false) => vec![a],
+                (false, true) => vec![b],
+                (false, false) => Vec::new(),
+            },
+        }
     }
 }
 

@@ -390,10 +390,7 @@ fn resolve_start_source(
     {
         source
     } else if let Some(anchors) = forced {
-        let ids: Vec<NodeId> = anchors
-            .starts()
-            .filter(|&id| forced_candidate_ok(np, probe, id))
-            .collect();
+        let ids = anchors.filter_to_vec(|id| forced_candidate_ok(np, probe, id));
         if ids.is_empty() {
             return Ok(None);
         }
