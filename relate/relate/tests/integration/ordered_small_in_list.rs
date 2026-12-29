@@ -338,3 +338,76 @@ fn equality_folded_distinct_facet_page_reads_one_representative() {
     assert_eq!(common::rows::first_column_ints(&after_del), vec![5]);
     assert!(tree_metric(plan(&after_del), |m| m.reads.node_reads) <= 2);
 }
+
+/// Bound members (`$param` elements, `null`) in a short `IN` list keep the
+/// direct seek: answers equal a scan, node reads stay at the member count,
+/// for literal / `$param` / inline-WHERE spellings, both directions, and
+/// all-null, mixed, duplicate and missing members.
+#[test]
+fn small_in_lists_with_bound_members_and_null_still_seek() {
+    let mut c = common::fixtures::connection();
+    run(&mut c, "CREATE RANGE INDEX n_k FOR (n:N) ON (n.k)");
+    run(
+        &mut c,
+        "UNWIND range(0, 4095) AS i CREATE (:N {k: i}), (:PlainN {k: i})",
+    );
+    let p = params(&[
+        ("id", int(4095)),
+        (
+            "ids",
+            relate::Value::List(vec![int(4095), relate::Value::Null].into()),
+        ),
+    ]);
+    // (list spelling, expected distinct non-null hits)
+    let lists = [
+        ("[$id]", 1),
+        ("[4094, null, $id, $id]", 2),
+        ("[null, 4096, $id]", 1),
+        ("[null]", 0),
+        ("[null, null]", 0),
+        ("[4096, 5000]", 0),
+        ("$ids", 1),
+    ];
+    for (list, hits) in lists {
+        // (measured, reference, return column): each spelling carries its own
+        // scan or unindexed oracle, so no row compares a query to itself.
+        let cases = [
+            (
+                format!("MATCH (n:N) WHERE n.k IN {list}"),
+                format!("MATCH (n:PlainN) WHERE n.k IN {list}"),
+                "n.k",
+            ),
+            (
+                format!("MATCH (n:N WHERE n.k IN {list})"),
+                format!("MATCH (n:PlainN WHERE n.k IN {list})"),
+                "n.k",
+            ),
+            (
+                format!("MATCH (n:N) WHERE id(n) IN {list}"),
+                format!("MATCH (n:N) USING SCAN n:N WHERE id(n) IN {list}"),
+                "id(n)",
+            ),
+            (
+                format!("MATCH (n:N WHERE id(n) IN {list})"),
+                format!("MATCH (n:N) USING SCAN n:N WHERE id(n) IN {list}"),
+                "id(n)",
+            ),
+        ];
+        for (measured, reference, col) in cases {
+            for dir in ["", " DESC"] {
+                let tail = format!("RETURN {col} AS x ORDER BY {col}{dir} LIMIT 3");
+                let r = run_with_params(&mut c, &format!("PROFILE {measured} {tail}"), p.clone());
+                let want = run_with_params(&mut c, &format!("{reference} {tail}"), p.clone());
+                assert_eq!(r.rows, want.rows, "{measured} {tail}");
+                if col == "n.k" {
+                    assert_eq!(r.rows.len(), hits, "{measured} {tail}");
+                }
+                let reads = tree_metric(plan(&r), |m| m.reads.node_reads);
+                assert!(
+                    reads <= 3,
+                    "{measured} {tail}: {reads} node reads, wanted <= 3"
+                );
+            }
+        }
+    }
+}

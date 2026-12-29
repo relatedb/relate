@@ -12,7 +12,7 @@ use relate_ir::{
 };
 use relate_names::{LabelId, NamedToken, PropKeyId, SmallName};
 
-use super::expr_safety::is_bare_node_scan_of;
+use super::expr_safety::{is_bare_node_scan_of, is_short_in_list};
 use super::fold::RowFold;
 use super::order::resolve_page_bounds;
 use super::order_basis::OrderBasis;
@@ -28,33 +28,6 @@ mod id_walk;
 pub(crate) use id_walk::{ordered_node_id_arm, NodeIdWalk};
 
 const SMALL_IN_LIST_CROSSOVER: usize = 32;
-
-fn is_small_range_in_list(expr: &Expr, params: &BTreeMap<String, Value>) -> bool {
-    match expr {
-        Expr::List(xs) => {
-            xs.len() <= SMALL_IN_LIST_CROSSOVER
-                && xs
-                    .iter()
-                    .all(|v| matches!(v, Expr::Int(_) | Expr::String(_)))
-        }
-        Expr::Parameter(name) => match params.get(name) {
-            Some(Value::List(xs)) => {
-                xs.len() <= SMALL_IN_LIST_CROSSOVER
-                    && xs
-                        .iter()
-                        .all(|v| matches!(v, Value::Int(_) | Value::String(_)))
-            }
-            _ => false,
-        },
-        Expr::RuntimeValue(Value::List(xs)) => {
-            xs.len() <= SMALL_IN_LIST_CROSSOVER
-                && xs
-                    .iter()
-                    .all(|v| matches!(v, Value::Int(_) | Value::String(_)))
-        }
-        _ => false,
-    }
-}
 
 fn declines_small_range_in_list(
     graph: &ExecGraph<'_>,
@@ -87,7 +60,9 @@ fn declines_small_range_in_list(
         if !is_key(left, basis.var(), basis_key) {
             return false;
         }
-        if !is_small_range_in_list(right, params) {
+        if !is_short_in_list(right, params, SMALL_IN_LIST_CROSSOVER, |v| {
+            matches!(v, Value::Int(_) | Value::String(_) | Value::Null)
+        }) {
             return false;
         }
         let Some(crate::pattern_walk::Seek::Range(_, seek)) =

@@ -13,6 +13,31 @@ use relate_names::SmallName;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
+/// The one short-`IN`-list matcher for the ordered seek arms: `expr` is a list
+/// literal, a `$param` or a runtime value of at most `max_len` members, each
+/// member a bound scalar (literal, `$param` or runtime value, via
+/// `seek_value`) that `member_ok` accepts. The caller owns its member policy
+/// and cap; dedup and `null` membership stay with the candidate funnel.
+pub(crate) fn is_short_in_list(
+    expr: &Expr,
+    params: &BTreeMap<String, Value>,
+    max_len: usize,
+    member_ok: impl Fn(&Value) -> bool,
+) -> bool {
+    match expr {
+        Expr::List(xs) => {
+            xs.len() <= max_len
+                && xs
+                    .iter()
+                    .all(|x| x.seek_value(params).is_some_and(|v| member_ok(&v)))
+        }
+        _ => matches!(
+            expr.seek_value(params),
+            Some(Value::List(xs)) if xs.len() <= max_len && xs.iter().all(member_ok)
+        ),
+    }
+}
+
 /// The one eligibility test for stopping a node scan early: the clause is a
 /// single bare node pattern binding `var`, and its `WHERE` (clause or inline),
 /// if any, cannot raise on a row past the page. The ladder reads it to route
