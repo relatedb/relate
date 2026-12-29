@@ -12,12 +12,11 @@ use arrow::array::{
 use relate_core::{Result, Value};
 
 use vortex::array::arrays::struct_::{Struct, StructArrayExt};
-use vortex::array::{MaskFuture, VortexSessionExecute};
+use vortex::array::{ExecutionCtx, MaskFuture};
 use vortex::arrow::ExecuteArrowExt;
 use vortex::file::VortexFile;
 use vortex::layout::layouts::zoned::Zoned;
 use vortex::layout::LayoutReaderContext;
-use vortex::session::VortexSession;
 
 use super::super::compat::StoreBlocking;
 use super::super::vortex_error;
@@ -89,16 +88,17 @@ pub(super) fn group_stats<R: StoreBlocking>(
     rt: &R,
     vfile: &VortexFile,
     column: &str,
+    ctx: &mut ExecutionCtx,
 ) -> Result<Vec<GroupZone>> {
     use vortex::array::arrays::chunked::{Chunked, ChunkedArrayExt};
 
     // One zone column's cells, one per row group. The field is decoded to its
     // Arrow array in one bulk export and each row read from it — a per-row
     // `execute_scalar` probe re-prepares the chunk per cell, far more than the
-    // tiny zone table costs.
+    // tiny zone table costs. The caller's one context executes every chunk.
     fn scalars(
         field: &vortex::array::ArrayRef,
-        session: &VortexSession,
+        ctx: &mut ExecutionCtx,
     ) -> Result<Vec<Option<Value>>> {
         let chunks: Vec<vortex::array::ArrayRef> = match field.as_opt::<Chunked>() {
             Some(chunked) => (0..chunked.nchunks())
@@ -107,9 +107,8 @@ pub(super) fn group_stats<R: StoreBlocking>(
             None => vec![field.clone()],
         };
         let mut out = Vec::new();
-        let mut ctx = session.create_execution_ctx();
         for chunk in chunks {
-            let arrow = chunk.execute_arrow(None, &mut ctx).map_err(vortex_error)?;
+            let arrow = chunk.execute_arrow(None, ctx).map_err(vortex_error)?;
             for row in 0..arrow.len() {
                 out.push(arrow_zone_value(arrow.as_ref(), row)?);
             }
@@ -172,7 +171,7 @@ pub(super) fn group_stats<R: StoreBlocking>(
     let view = array
         .as_opt::<Struct>()
         .ok_or_else(|| vortex_error(format!("the zone table of {column:?} is not a struct")))?;
-    let zone = |needle: &str| -> Result<Vec<Option<Value>>> {
+    let mut zone = |needle: &str| -> Result<Vec<Option<Value>>> {
         // The stats are named after their aggregate (`vortex.bounded_max(64)`,
         // `vortex.min()`, `vortex.null_count()`); match the needle as a
         // substring, the one spelling the fixed- and variable-width writers
@@ -184,7 +183,7 @@ pub(super) fn group_stats<R: StoreBlocking>(
             .ok_or_else(|| vortex_error(format!("no {needle} zone for {column:?}")))?
             .clone();
         let field = view.unmasked_field_by_name(name).map_err(vortex_error)?;
-        scalars(field, vfile.session())
+        scalars(field, ctx)
     };
     let mins = zone("min")?;
     let maxs = zone("max")?;

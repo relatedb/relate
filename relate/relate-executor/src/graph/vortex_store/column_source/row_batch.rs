@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use relate_core::{Error, NodeId, PropertyMap, Result, Value};
 
+use super::super::ctx::ReadCtx;
 use super::{group_in, part_table, ColumnSource, GroupColumn, RequestedKey};
 
 impl ColumnSource {
@@ -22,19 +23,27 @@ impl ColumnSource {
         ts: u64,
         ids: &[NodeId],
         keys: &[RequestedKey],
+        read: &mut ReadCtx,
     ) -> Result<Vec<Option<Vec<Option<Value>>>>> {
         let mut out: Vec<Option<Vec<Option<Value>>>> = (0..ids.len()).map(|_| None).collect();
         if ts < self.base_ts {
             return Ok(out);
         }
         let parts = self.snapshot();
-        let located = self.locate(&parts, ids)?;
+        let located = self.locate(&parts, ids, read)?;
         for ((part, group), mut members) in super::bucket_rows(&located, 0..ids.len()) {
             members.sort_unstable_by_key(|&(_, row)| row);
             let rows: Vec<usize> = members.iter().map(|&(_, row)| row).collect();
             let mut columns: Vec<Vec<Option<Value>>> = Vec::with_capacity(keys.len());
             for (kid, name) in keys {
-                match self.group_cells(&parts, part, group, GroupColumn::Key(*kid, name), &rows)? {
+                match self.group_cells(
+                    &parts,
+                    part,
+                    group,
+                    GroupColumn::Key(*kid, name),
+                    &rows,
+                    read,
+                )? {
                     Some(cells) => columns.push(cells),
                     // A key the store claims for every row it serves is
                     // missing from a part it serves: a broken column, never a
@@ -70,6 +79,7 @@ impl ColumnSource {
         ts: u64,
         ids: &[NodeId],
         carried: &[(u32, Arc<str>)],
+        read: &mut ReadCtx,
     ) -> Result<Option<Vec<Option<PropertyMap>>>> {
         if ts < self.base_ts {
             return Ok(Some((0..ids.len()).map(|_| None).collect()));
@@ -88,12 +98,12 @@ impl ColumnSource {
                 .get(group)
                 .copied()
                 .ok_or_else(|| Error::storage(format!("row group {group} is out of range")))?;
-            let Some(row) = self.row_in(&parts, part, group, &meta, *id)? else {
+            let Some(row) = self.row_in(&parts, part, group, &meta, *id, read)? else {
                 return Ok(Some(out));
             };
             let mut entries: Vec<(String, Value)> = Vec::with_capacity(carried.len());
             for (kid, name) in carried {
-                match self.key_cell(&parts, part, group, *kid, name, row)? {
+                match self.key_cell(&parts, part, group, *kid, name, row, read)? {
                     Some(Some(value)) => entries.push((name.to_string(), value)),
                     Some(None) => {}
                     None => return Ok(None),
@@ -102,13 +112,20 @@ impl ColumnSource {
             out[0] = Some(PropertyMap::from_entries(entries));
             return Ok(Some(out));
         }
-        let located = self.locate(&parts, ids)?;
+        let located = self.locate(&parts, ids, read)?;
         for ((part, group), mut members) in super::bucket_rows(&located, 0..ids.len()) {
             members.sort_unstable_by_key(|&(_, row)| row);
             let rows: Vec<usize> = members.iter().map(|&(_, row)| row).collect();
             let mut columns: Vec<Vec<Option<Value>>> = Vec::with_capacity(carried.len());
             for (kid, name) in carried {
-                match self.group_cells(&parts, part, group, GroupColumn::Key(*kid, name), &rows)? {
+                match self.group_cells(
+                    &parts,
+                    part,
+                    group,
+                    GroupColumn::Key(*kid, name),
+                    &rows,
+                    read,
+                )? {
                     Some(cells) => columns.push(cells),
                     None => return Ok(None),
                 }

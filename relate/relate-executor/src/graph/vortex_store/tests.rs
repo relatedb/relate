@@ -11,8 +11,10 @@ use arrow::array::{ArrayRef, BooleanArray, Float64Array, Int64Array, StringArray
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use relate_core::Value;
+use vortex::array::VortexSessionExecute;
 
 use super::column_source::ColumnSource;
+use super::ctx::{take_exec_ctxs, ReadCtx};
 use super::row_group::RowGroupTable;
 use super::{VortexStore, COLUMN_GROUP_ROWS};
 use crate::graph::PropStore;
@@ -147,13 +149,20 @@ fn a_sealed_part_locates_dense_and_gapped_groups() {
     );
     assert!(!groups[0].dense(), "0, 2 is a lane gap");
     assert!(groups[2].dense());
-    assert_eq!(table.group_ids(0).unwrap(), vec![0, 2]);
-    let values = table.read_group("age", 1).unwrap();
+    let mut read = ReadCtx::new();
+    assert_eq!(
+        table.group_ids(0, read.of(table.session())).unwrap(),
+        vec![0, 2]
+    );
+    let values = table
+        .read_group("age", 1, read.of(table.session()))
+        .unwrap();
     assert_eq!(values, vec![None, Some(Value::Int(50))]);
     let cells = table
         .cells_at(
             &table.leaf_array(1, 1).unwrap().expect("score's chunk"),
             &[0, 1],
+            read.of(table.session()),
         )
         .unwrap();
     assert_eq!(
@@ -169,7 +178,9 @@ fn the_source_decodes_rows_and_batches_through_its_caches() {
     // The `age` key is kid 0, `score` kid 1 — the store interns names to ints.
     let keys = [(0u32, Arc::from("age")), (1u32, Arc::from("score"))];
 
-    let rows = source.row_reads(7, &[2, 3, 9], &keys).unwrap();
+    let rows = source
+        .row_reads(7, &[2, 3, 9], &keys, &mut ReadCtx::new())
+        .unwrap();
     assert_eq!(
         rows[0],
         Some(vec![Some(Value::Int(20)), Some(Value::Float(2.5))]),
@@ -182,11 +193,17 @@ fn the_source_decodes_rows_and_batches_through_its_caches() {
     );
     assert!(rows[2].is_none(), "id 9 is outside every part");
     assert!(
-        source.row_reads(6, &[2], &keys).unwrap()[0].is_none(),
+        source
+            .row_reads(6, &[2], &keys, &mut ReadCtx::new())
+            .unwrap()[0]
+            .is_none(),
         "a read below the snapshot's stamp declines"
     );
 
-    let column = source.chunk_column(&ids, 0, "age").unwrap().unwrap();
+    let column = source
+        .chunk_column(&ids, 0, "age", &mut ReadCtx::new())
+        .unwrap()
+        .unwrap();
     let values: Vec<Value> = (0..ids.len()).map(|row| column.value_at(row)).collect();
     assert_eq!(
         values,
@@ -199,7 +216,10 @@ fn the_source_decodes_rows_and_batches_through_its_caches() {
         ]
     );
     assert!(
-        source.chunk_column(&[9], 0, "age").unwrap().is_none(),
+        source
+            .chunk_column(&[9], 0, "age", &mut ReadCtx::new())
+            .unwrap()
+            .is_none(),
         "an id outside every part declines the batch"
     );
     assert_eq!(
@@ -226,7 +246,10 @@ fn one_decode_per_touched_group_however_many_ids() {
     let ids: Vec<i64> = (0..40).collect();
     let source = ColumnSource::new(vec![table(&ids, &age_score(&ids), 8)], 1 << 20, 1);
 
-    let column = source.chunk_column(&ids, 0, "age").unwrap().expect("age");
+    let column = source
+        .chunk_column(&ids, 0, "age", &mut ReadCtx::new())
+        .unwrap()
+        .expect("age");
     assert_eq!(column.len(), ids.len());
     assert_eq!(
         source.decodes(),
@@ -240,14 +263,20 @@ fn one_decode_per_touched_group_however_many_ids() {
     );
 
     // A repeated read inside the byte bound gathers from the cached buffers.
-    let again = source.chunk_column(&ids, 0, "age").unwrap().expect("age");
+    let again = source
+        .chunk_column(&ids, 0, "age", &mut ReadCtx::new())
+        .unwrap()
+        .expect("age");
     assert_eq!(again.len(), ids.len());
     assert_eq!(source.decodes(), 5, "a warm repeated read decodes nothing");
 
     // The out-of-order read (a bucket walk, not the ascending cursor) lands on
     // the same groups and stays warm.
     let unsorted = [39i64, 0, 17, 5, 8, 33, 3];
-    source.chunk_column(&unsorted, 0, "age").unwrap().unwrap();
+    source
+        .chunk_column(&unsorted, 0, "age", &mut ReadCtx::new())
+        .unwrap()
+        .unwrap();
     assert_eq!(
         source.decodes(),
         5,
@@ -264,12 +293,17 @@ fn ascending_point_reads_decode_each_touched_group_once() {
     let ids: Vec<i64> = (0..40).collect();
     let source = ColumnSource::new(vec![table(&ids, &age_score(&ids), 8)], 1 << 20, 1);
     for &id in &ids {
-        source.point(1, id, 0, "age").unwrap();
+        source.point(1, id, 0, "age", &mut ReadCtx::new()).unwrap();
     }
     assert_eq!(source.decodes(), 5, "one decode per touched 8-row group");
     let values: Vec<Option<Value>> = ids
         .iter()
-        .map(|&id| source.point(1, id, 0, "age").unwrap().unwrap())
+        .map(|&id| {
+            source
+                .point(1, id, 0, "age", &mut ReadCtx::new())
+                .unwrap()
+                .unwrap()
+        })
         .collect();
     assert_eq!(
         values,
@@ -720,6 +754,7 @@ fn the_cell_read_materializes_only_the_requested_cells() {
             0,
             super::column_source::GroupColumn::Key(0, "age"),
             &[1, 5],
+            &mut ReadCtx::new(),
         )
         .unwrap()
         .expect("the part carries age");
@@ -735,6 +770,7 @@ fn the_cell_read_materializes_only_the_requested_cells() {
             2,
             super::column_source::GroupColumn::Key(0, "age"),
             &[0],
+            &mut ReadCtx::new(),
         )
         .unwrap()
         .expect("the part carries age");
@@ -781,10 +817,139 @@ fn a_dictionary_encoded_null_run_keeps_its_nulls() {
                 group,
                 super::column_source::GroupColumn::Key(kid.raw(), "v"),
                 &rows,
+                &mut ReadCtx::new(),
             )
             .unwrap()
             .expect("cells");
         let expected: Vec<Option<Value>> = vs[group * 8..group * 8 + 8].to_vec();
         assert_eq!(cells, expected, "the per-cell read agrees on group {group}");
     }
+}
+
+/// One whole-node read of one node over three carried keys — one per touched
+/// (chunk, key) before the read shared a context, one now: the store method
+/// call holds one execution context and threads it through every key's cell
+/// decode.
+#[test]
+fn a_whole_node_read_creates_one_execution_ctx() {
+    let ids = [0, 1, 2];
+    let columns: Vec<Column> = {
+        let mut columns = age_score(&ids);
+        columns.push((
+            "name",
+            ids.iter()
+                .map(|&id| (id != 0).then(|| Value::String(Arc::from(format!("n{id}")))))
+                .collect(),
+        ));
+        columns
+    };
+    let store = staged_store(4, vec![table(&ids, &columns, COLUMN_GROUP_ROWS)]);
+    assert_eq!(store.keys().len(), 3, "the part carries three keys");
+
+    let _ = take_exec_ctxs();
+    let maps = store.node_maps(4, &[1]).unwrap().expect("one id answers");
+    assert_eq!(maps[0].as_ref().unwrap().get("age"), Some(&Value::Int(10)));
+    assert_eq!(
+        take_exec_ctxs(),
+        1,
+        "one execution context for the whole-node read, not one per key"
+    );
+}
+
+/// One 100-id scattered batch over 25 row groups — one context per touched
+/// group before the read shared one, one now. The repeat read proves the
+/// shared context is not retained: the store's resident bytes do not move.
+#[test]
+fn a_scattered_batch_read_creates_one_execution_ctx() {
+    // 200 ids over 25 8-row groups; every second id is sampled, so each
+    // group's four picked ids are a scattered selection.
+    let ids: Vec<i64> = (0..200).collect();
+    let store = staged_store(1, vec![table(&ids, &age_score(&ids), 8)]);
+    let age = carried_kid(&store, "age");
+    let sample: Vec<i64> = ids.iter().copied().step_by(2).take(100).collect();
+
+    let _ = take_exec_ctxs();
+    let rows = store.read_rows(1, &sample, &[age]).unwrap();
+    assert!(
+        rows.iter().all(|row| row.served),
+        "every sampled row answers from the store"
+    );
+    assert_eq!(
+        store.counters().chunk_decodes,
+        25,
+        "one chunk read per touched group"
+    );
+    assert_eq!(
+        take_exec_ctxs(),
+        1,
+        "one execution context for the batch, not one per touched group"
+    );
+
+    let retained = store.retained_bytes();
+    let again = store.read_rows(1, &sample, &[age]).unwrap();
+    assert_eq!(again.len(), rows.len());
+    assert_eq!(
+        store.retained_bytes(),
+        retained,
+        "the shared context is not retained: a warm repeat read holds no new bytes"
+    );
+}
+
+/// One execution context reused across chunks and keys of different
+/// encodings answers exactly the cells a fresh context per chunk read
+/// answers: a context carries no decode state between chunks, so sharing it
+/// changes the cost of a read and never its answer.
+#[test]
+fn one_context_across_chunks_and_encodings_answers_the_same_cells() {
+    let ids: Vec<i64> = (0..24).collect();
+    let ints = ids
+        .iter()
+        .map(|&id| (id % 4 != 0).then_some(Value::Int(id * 7)))
+        .collect();
+    let floats = ids
+        .iter()
+        .map(|&id| (id % 5 != 0).then_some(Value::Float(id as f64 / 2.0)))
+        .collect();
+    let bools = ids
+        .iter()
+        .map(|&id| Some(Value::Bool(id % 2 == 0)))
+        .collect();
+    let names = ids
+        .iter()
+        .map(|&id| (id % 3 != 0).then(|| Value::String(Arc::from(format!("n{id}")))))
+        .collect();
+    let columns: Vec<Column> = vec![("i", ints), ("f", floats), ("b", bools), ("s", names)];
+    let table = table(&ids, &columns, 8);
+
+    // Every key's every group, through one context, beside the same sequence
+    // through a fresh context per (key, group) — the pre-change shape.
+    let mut shared = ReadCtx::new();
+    let _ = take_exec_ctxs();
+    for (name, expected) in columns.iter() {
+        for group in 0..table.groups().len() {
+            let rows: Vec<usize> = (0..table.groups()[group].rows).collect();
+            let field = table.group_field(name, group).unwrap();
+            let reused = table
+                .cells_at(&field, &rows, shared.of(table.session()))
+                .unwrap();
+            let per_chunk = table
+                .cells_at(&field, &rows, &mut table.session().create_execution_ctx())
+                .unwrap();
+            assert_eq!(
+                reused, per_chunk,
+                "{name:?} group {group} answers differently through a shared context"
+            );
+            let range = group * 8..group * 8 + table.groups()[group].rows;
+            assert_eq!(
+                reused,
+                expected[range].to_vec(),
+                "{name:?} group {group} decodes its own cells"
+            );
+        }
+    }
+    assert_eq!(
+        take_exec_ctxs(),
+        1,
+        "the whole sequence decoded through one execution context"
+    );
 }

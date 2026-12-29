@@ -13,7 +13,7 @@ use relate_core::{Error, Result, Value};
 
 use arrow::datatypes::{DataType as ArrowDataType, Schema as ArrowSchema};
 use arrow::record_batch::RecordBatch;
-use vortex::array::{ArrayRef, VortexSessionExecute};
+use vortex::array::{ArrayRef, ExecutionCtx};
 use vortex::arrow::ArrowSessionExt;
 use vortex::buffer::ByteBuffer;
 use vortex::expr::BoundExpression;
@@ -307,10 +307,15 @@ impl RowGroupTable {
 
     /// One column of one row group, decoded whole — the batched reads' decode;
     /// a whole column is never read.
-    pub(super) fn read_group(&self, column: &str, group: usize) -> Result<Vec<Option<Value>>> {
+    pub(super) fn read_group(
+        &self,
+        column: &str,
+        group: usize,
+        ctx: &mut ExecutionCtx,
+    ) -> Result<Vec<Option<Value>>> {
         let meta = self.group_meta(group)?;
         let start = meta.first_row as u64;
-        self.decode_range(column, start..start + meta.rows as u64, meta.rows)
+        self.decode_range(column, start..start + meta.rows as u64, meta.rows, ctx)
     }
 
     /// One column of one row group as its decoded array (the group's own rows,
@@ -382,10 +387,11 @@ impl RowGroupTable {
         column: &str,
         rows: std::ops::Range<u64>,
         expected: usize,
+        ctx: &mut ExecutionCtx,
     ) -> Result<Vec<Option<Value>>> {
         let projection = self.column_projection(column)?;
         let field = projected_in(&self.rt, &self.vfile, &projection, column, Some(rows))?;
-        let values = self.decode_field(&field, expected)?;
+        let values = self.decode_field(&field, expected, ctx)?;
         if values.len() != expected {
             return Err(vortex_error(format!(
                 "{column:?} decoded {} rows, expected {expected}",
@@ -397,11 +403,13 @@ impl RowGroupTable {
 
     /// One projected column array's cells at `rows` (absolute rows inside
     /// `field`, ascending): the one decode loop the group, span and batch
-    /// reads share, so a read materializes exactly the rows it names.
+    /// reads share, so a read materializes exactly the rows it names. The
+    /// caller's one context executes every chunk of the read.
     pub(in crate::graph::vortex_store) fn cells_at(
         &self,
         field: &vortex::array::ArrayRef,
         rows: &[usize],
+        ctx: &mut ExecutionCtx,
     ) -> Result<Vec<Option<Value>>> {
         let mut values = Vec::with_capacity(rows.len());
         let mut wanted = rows.iter().copied().peekable();
@@ -411,14 +419,13 @@ impl RowGroupTable {
             if wanted.peek().is_none() {
                 break;
             }
-            let mut ctx = self.session.create_execution_ctx();
             let mut probe = chunk.repeated_probe();
             while let Some(&row) = wanted.peek() {
                 if row >= end {
                     break;
                 }
                 let scalar = probe
-                    .execute_scalar(row - base, &mut ctx)
+                    .execute_scalar(row - base, ctx)
                     .map_err(vortex_error)?;
                 values.push(scalar_value(&scalar)?);
                 wanted.next();
@@ -440,6 +447,7 @@ impl RowGroupTable {
         array: &vortex::array::ArrayRef,
         kid: u32,
         rows: &[usize],
+        ctx: &mut ExecutionCtx,
     ) -> Result<Vec<Option<Value>>> {
         let array_key = array.addr();
         let mut values = Vec::with_capacity(rows.len());
@@ -450,14 +458,13 @@ impl RowGroupTable {
             if next.peek().is_none() {
                 break;
             }
-            let mut ctx = self.session.create_execution_ctx();
             with_retained_probe((array_key, chunk_index, kid), chunk, |probe| {
                 while let Some(&row) = next.peek() {
                     if row >= end {
                         break;
                     }
                     let scalar = probe
-                        .execute_scalar(row - base, &mut ctx)
+                        .execute_scalar(row - base, ctx)
                         .map_err(vortex_error)?;
                     values.push(scalar_value(&scalar)?);
                     next.next();
@@ -474,20 +481,25 @@ impl RowGroupTable {
         &self,
         field: &vortex::array::ArrayRef,
         expected: usize,
+        ctx: &mut ExecutionCtx,
     ) -> Result<Vec<Option<Value>>> {
         let rows: Vec<usize> = (0..expected).collect();
-        self.cells_at(field, &rows)
+        self.cells_at(field, &rows, ctx)
     }
 
     /// The per-group zone (min, max, null count) for `column`, read from the
     /// file's own statistics: only the small zone table is decoded, never
     /// column data (ADR-1065 point 1; verified against the writer for every
     /// promoted type in the node-10 spike).
-    pub(super) fn group_stats(&self, column: &str) -> Result<Vec<GroupZone>> {
+    pub(super) fn group_stats(
+        &self,
+        column: &str,
+        ctx: &mut ExecutionCtx,
+    ) -> Result<Vec<GroupZone>> {
         if self.groups.is_empty() {
             return Ok(Vec::new());
         }
-        zones::group_stats(&self.rt, &self.vfile, column)
+        zones::group_stats(&self.rt, &self.vfile, column, ctx)
     }
 
     /// One group's ascending node ids, decoded once — the batched read locates
@@ -495,8 +507,8 @@ impl RowGroupTable {
     /// list (ADR-1065 point 3), so it reads it once per touched group rather
     /// than once per id. A point read over a gapped group falls back to the
     /// same list; a dense group never decodes it.
-    pub(super) fn group_ids(&self, group: usize) -> Result<Vec<i64>> {
-        self.read_group(ID_COLUMN, group)?
+    pub(super) fn group_ids(&self, group: usize, ctx: &mut ExecutionCtx) -> Result<Vec<i64>> {
+        self.read_group(ID_COLUMN, group, ctx)?
             .into_iter()
             .map(|cell| match cell {
                 Some(Value::Int(id)) => Ok(id),

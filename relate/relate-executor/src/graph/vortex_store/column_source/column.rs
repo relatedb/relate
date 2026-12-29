@@ -17,9 +17,8 @@ use arrow::array::{
     UInt32Array, UInt64Array, UInt8Array,
 };
 use relate_core::{Error, Result};
-use vortex::array::{ArrayRef, VortexSessionExecute};
+use vortex::array::{ArrayRef, ExecutionCtx};
 use vortex::arrow::ExecuteArrowExt;
-use vortex::session::VortexSession;
 
 use crate::exec::chunk::{Column, ColumnData, ColumnZone, NullBitmap};
 
@@ -31,18 +30,18 @@ use super::super::vortex_error;
 /// and the zone from the file's statistics rather than a fold. `first` is the
 /// group's offset inside the chunk the array covers, `rows` its row count; a
 /// statistic-free column (a wholly-encoded constant) folds its zone instead.
+/// The caller's one context executes the export.
 pub(super) fn build_column(
     kind: PromotedKind,
     array: &ArrayRef,
     first: usize,
     rows: usize,
     zone: Option<&GroupZone>,
-    session: &VortexSession,
+    ctx: &mut ExecutionCtx,
 ) -> Result<Column> {
-    let mut ctx = session.create_execution_ctx();
     let arrow = array
         .clone()
-        .execute_arrow(None, &mut ctx)
+        .execute_arrow(None, ctx)
         .map_err(vortex_error)?;
     let arrow = arrow.slice(first, rows);
     let mut nulls = NullBitmap::new(rows);
