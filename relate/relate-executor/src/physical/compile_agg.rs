@@ -206,8 +206,9 @@ pub(super) fn compile_agg_plan(
         }
     }
 
-    // 2. Grouped property count: `MATCH (n:L) RETURN n.k, count(*)` (either column order).
-    if entries.is_empty() && conjuncts.is_empty() && items.len() == 2 {
+    // 2. Grouped property count: `MATCH (n:L) RETURN n.k, count(*)` (either column order)
+    //    when a declared RANGE index covers `(L, k)` and `USING SCAN` is not set.
+    if entries.is_empty() && conjuncts.is_empty() && items.len() == 2 && !node.force_scan {
         if let Some(lbl) = label {
             let grouped = match (
                 resolved_prop(&items[0].expr, node_var),
@@ -218,6 +219,10 @@ pub(super) fn compile_agg_plan(
                 _ => None,
             };
             if let Some((count_at, key_token)) = grouped {
+                let key_text = key_token.0.to_string();
+                if !schema_has_range_index(schema, lbl, &key_text) {
+                    return None;
+                }
                 let group_order = resolve_group_order(order, items, &columns)?;
                 let (skip_bound, limit_bound) = parse_page_bounds(skip, limit, true)?;
                 let fallback = PhysicalOp::GroupCount {
@@ -228,26 +233,22 @@ pub(super) fn compile_agg_plan(
                     }
                     .into(),
                     slot: 0,
-                    key: key_token.clone(),
+                    key: key_token,
                     count_at,
                     order: group_order.clone(),
                     skip: skip_bound.clone(),
                     limit: limit_bound.clone(),
                 };
-                let root = if node.force_scan {
-                    fallback
-                } else {
-                    PhysicalOp::ChooseAccess {
-                        preferred: Box::new(PhysicalOp::IndexGroupCount {
-                            label: lbl.into(),
-                            key: key_token.0.to_string().into_boxed_str(),
-                            count_at,
-                            order: group_order,
-                            skip: skip_bound,
-                            limit: limit_bound,
-                        }),
-                        fallback: Box::new(fallback),
-                    }
+                let root = PhysicalOp::ChooseAccess {
+                    preferred: Box::new(PhysicalOp::IndexGroupCount {
+                        label: lbl.into(),
+                        key: key_text.into_boxed_str(),
+                        count_at,
+                        order: group_order,
+                        skip: skip_bound,
+                        limit: limit_bound,
+                    }),
+                    fallback: Box::new(fallback),
                 };
                 return Some(PhysicalPlan {
                     columns: columns.into(),
@@ -259,11 +260,17 @@ pub(super) fn compile_agg_plan(
         }
     }
 
-    // 3. Ungrouped single-property folds: `min(n.k)`, `max(n.k)`, `count(n.k)`.
-    if !order.is_empty() || skip.is_some() || limit.is_some() {
+    // 3. Ungrouped single-property folds: `min(n.k)`, `max(n.k)`, `count(n.k)`
+    //    when a declared RANGE index covers `(L, k)` and `USING SCAN` is not set.
+    if !order.is_empty() || skip.is_some() || limit.is_some() || node.force_scan {
         return None;
     }
+    let lbl = label?;
     let (first_fold, key_token) = prop_fold_item(&items[0].expr, node_var)?;
+    let key_text = key_token.0.to_string();
+    if !schema_has_range_index(schema, lbl, &key_text) {
+        return None;
+    }
     let mut folds = Vec::with_capacity(items.len());
     folds.push(first_fold);
     for it in &items[1..] {
@@ -290,60 +297,48 @@ pub(super) fn compile_agg_plan(
         slot_count: 1,
     };
 
-    let Some(lbl) = label.filter(|_| !node.force_scan) else {
-        return Some(PhysicalPlan {
-            columns: columns.into(),
-            root: fallback,
-            return_clause: 1,
-            pattern_prop_params: pattern_prop_params.into_boxed_slice(),
-        });
-    };
-
-    let key_text = key_token.0.to_string();
     let all_extrema = folds.iter().all(|f| f.extremum().is_some());
 
     // 3a. Single `min(n.k)` or `max(n.k)` over a declared RANGE index:
     //     compose `OrderedIndexScan -> residual -> SlotLimit(1) -> Aggregate`.
     if let [single] = folds.as_slice() {
         if let Some(dir) = single.extremum() {
-            if schema_has_range_index(schema, lbl, &key_text) {
-                let window = (!conjuncts.is_empty()).then(|| {
-                    Box::new(OrderedWindow {
-                        var: node_var.clone(),
-                        key_name: key_token.0.clone(),
-                        conjuncts: conjuncts.iter().map(|c| (*c).clone()).collect(),
-                    })
-                });
-                let preferred = PhysicalOp::Aggregate {
-                    input: Box::new(PhysicalOp::SlotLimit {
-                        input: Box::new(residual.wrap(PhysicalOp::OrderedIndexScan {
-                            label: lbl.into(),
-                            key: key_text.into_boxed_str(),
-                            direction: dir,
-                            out_slot: 0,
-                            walk: 0,
-                            window,
-                        })),
-                        limit: 1,
-                    }),
-                    aggs,
-                    slot_count: 1,
-                };
-                return Some(PhysicalPlan {
-                    columns: columns.into(),
-                    root: PhysicalOp::ChooseAccess {
-                        preferred: Box::new(preferred),
-                        fallback: Box::new(fallback),
-                    },
-                    return_clause: 1,
-                    pattern_prop_params: pattern_prop_params.into_boxed_slice(),
-                });
-            }
+            let window = (!conjuncts.is_empty()).then(|| {
+                Box::new(OrderedWindow {
+                    var: node_var.clone(),
+                    key_name: key_token.0.clone(),
+                    conjuncts: conjuncts.iter().map(|c| (*c).clone()).collect(),
+                })
+            });
+            let preferred = PhysicalOp::Aggregate {
+                input: Box::new(PhysicalOp::SlotLimit {
+                    input: Box::new(residual.wrap(PhysicalOp::OrderedIndexScan {
+                        label: lbl.into(),
+                        key: key_text.into_boxed_str(),
+                        direction: dir,
+                        out_slot: 0,
+                        walk: 0,
+                        window,
+                    })),
+                    limit: 1,
+                }),
+                aggs,
+                slot_count: 1,
+            };
+            return Some(PhysicalPlan {
+                columns: columns.into(),
+                root: PhysicalOp::ChooseAccess {
+                    preferred: Box::new(preferred),
+                    fallback: Box::new(fallback),
+                },
+                return_clause: 1,
+                pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+            });
         }
     }
 
-    // 3b. Multi-fold, `count(n.k)`, or attached property store: `IndexFolds`
-    //     inside `ChooseAccess` when unfiltered or pure range window on `n.k`.
+    // 3b. Multi-fold or `count(n.k)`: `IndexFolds` inside `ChooseAccess` when
+    //     unfiltered or pure range window on `n.k`.
     if entries_empty {
         let remaining: Vec<Expr> = conjuncts
             .iter()
@@ -376,10 +371,5 @@ pub(super) fn compile_agg_plan(
         }
     }
 
-    Some(PhysicalPlan {
-        columns: columns.into(),
-        root: fallback,
-        return_clause: 1,
-        pattern_prop_params: pattern_prop_params.into_boxed_slice(),
-    })
+    None
 }

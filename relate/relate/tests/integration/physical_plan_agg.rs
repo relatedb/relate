@@ -6,14 +6,14 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::fixtures::preview_options;
+use crate::common;
 use relate::{Database, OpenOptions, PreviewFeature, Value};
 use tempfile::TempDir;
 
 fn open_with_preview(dir: &std::path::Path, physical_on: bool) -> Database {
     let uri = dir.to_str().expect("utf8 path");
     let opts = if physical_on {
-        preview_options(&[PreviewFeature::PhysicalPlan])
+        common::fixtures::preview_options(&[PreviewFeature::PhysicalPlan])
     } else {
         OpenOptions::default()
     };

@@ -210,14 +210,16 @@ fn indexed_folds_extrema_and_grouped_counts_match_interpreter_across_writes() {
                 "MATCH (n:P) RETURN n.age AS a, count(*) AS c ORDER BY c DESC, a ASC LIMIT 3",
                 false,
             ),
-            ("MATCH (n:P) USING SCAN n:P RETURN n.age, count(*)", true),
-            (
-                "MATCH (n:P) USING SCAN n:P RETURN min(n.age), max(n.age), count(n.age)",
-                false,
-            ),
         ] {
             run_both(g, q, unordered);
         }
+        // USING SCAN prunes index-aggregate lowering so parallel scan agg runs.
+        assert!(compile(g, "MATCH (n:P) USING SCAN n:P RETURN n.age, count(*)").is_none());
+        assert!(compile(
+            g,
+            "MATCH (n:P) USING SCAN n:P RETURN min(n.age), max(n.age), count(n.age)"
+        )
+        .is_none());
     };
 
     check_all(&g);
