@@ -110,8 +110,8 @@ pub(crate) mod vortex_store;
 pub use pin::{DetachedPin, PinHandle, SnapshotPin};
 #[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
 pub use vortex_store::{
-    take_keyed_buckets_max, take_keyed_fold_ids_max, take_store_fold_threads, take_store_folds,
-    with_column_group_rows,
+    set_shared_decode_budget, take_keyed_buckets_max, take_keyed_fold_ids_max,
+    take_store_fold_threads, take_store_folds, with_column_group_rows,
 };
 mod range_seek;
 mod rebuild;

@@ -315,6 +315,8 @@ fn ascending_point_reads_decode_each_touched_group_once() {
     assert_eq!(source.decodes(), 5, "a warm cursor decodes nothing");
 }
 
+mod shared_budget;
+
 /// The warm typed gather — the batch read's core — stays under 2 ns per value:
 /// once a group column is decoded, `Column::gather_parts` copies its typed
 /// buffers straight to the output, never through a `Value` round trip.

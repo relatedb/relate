@@ -32,6 +32,15 @@ impl Graph {
         self.structure_bytes().saturating_add(self.interner.bytes())
     }
 
+    /// The retained structure bytes without the interner — the memory-bound
+    /// measurement's store-on vs store-off comparison, so the store's retained
+    /// term is compared with the compact records' directly. Doc-hidden like
+    /// the seam it serves.
+    #[doc(hidden)]
+    pub fn retained_structure_bytes(&self) -> u64 {
+        self.structure_bytes()
+    }
+
     pub(super) fn structure_bytes(&self) -> u64 {
         let charge = self.index_charge();
         let mut n = 0u64;

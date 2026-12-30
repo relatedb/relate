@@ -24,7 +24,7 @@ impl ColumnSource {
         self.note_cache_lock();
         let mut cache = parts.leaves.lock().unwrap();
         let before = cache.bytes;
-        let evicted = cache.insert(cache_key, Arc::new(array), size, self.budget);
+        let evicted = cache.insert(cache_key, Arc::new(array), size, &parts.budget);
         let after = cache.bytes;
         drop(cache);
         self.leaf_evictions
