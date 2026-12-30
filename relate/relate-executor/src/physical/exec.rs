@@ -492,19 +492,30 @@ fn push_bounded<T: Ord>(
     entry_bytes: u64,
     evicted_bytes: impl Fn(&T) -> u64,
     view: &ExecGraph<'_>,
-    retained: &mut crate::overlay::RetainedTotal,
+    charge: &mut relate_core::tokens::WorkspaceCharge,
 ) -> Result<()> {
-    if heap.len() < cap {
-        retained.add_bytes(view, entry_bytes)?;
-        heap.push(entry);
-    } else if heap.peek().is_some_and(|worst| entry < *worst) {
-        let evicted = heap.pop().expect("heap non-empty");
-        let delta = entry_bytes.saturating_sub(evicted_bytes(&evicted));
-        if delta > 0 {
-            retained.add_bytes(view, delta)?;
+    let full = heap.len() >= cap;
+    let evicted = if full {
+        let Some(worst) = heap.peek() else {
+            return Ok(());
+        };
+        if !(entry < *worst) {
+            return Ok(());
         }
-        heap.push(entry);
+        evicted_bytes(worst)
+    } else {
+        0
+    };
+    let net = charge
+        .bytes()
+        .saturating_add(entry_bytes)
+        .saturating_sub(evicted);
+    view.check_expression_allocation(net)?;
+    charge.resize(net)?;
+    if full {
+        heap.pop();
     }
+    heap.push(entry);
     Ok(())
 }
 
@@ -530,19 +541,13 @@ impl TopKAccumulator {
         &mut self,
         entry: TopKEntry,
         view: &ExecGraph<'_>,
-        retained: &mut crate::overlay::RetainedTotal,
+        charge: &mut relate_core::tokens::WorkspaceCharge,
     ) -> Result<()> {
         let bytes = entry.byte_size();
         match self {
-            Self::BoundedAsc { heap, cap } => push_bounded(
-                heap,
-                *cap,
-                entry,
-                bytes,
-                TopKEntry::byte_size,
-                view,
-                retained,
-            ),
+            Self::BoundedAsc { heap, cap } => {
+                push_bounded(heap, *cap, entry, bytes, TopKEntry::byte_size, view, charge)
+            }
             Self::BoundedDesc { heap, cap } => push_bounded(
                 heap,
                 *cap,
@@ -550,10 +555,12 @@ impl TopKAccumulator {
                 bytes,
                 |d| d.0.byte_size(),
                 view,
-                retained,
+                charge,
             ),
             Self::All { entries, .. } => {
-                retained.add_bytes(view, bytes)?;
+                let net = charge.bytes().saturating_add(bytes);
+                view.check_expression_allocation(net)?;
+                charge.resize(net)?;
                 entries.push(entry);
                 Ok(())
             }
@@ -593,7 +600,7 @@ fn exec_topk(
         return Ok(BatchFlow::Stop);
     };
 
-    let mut retained = view.retain_bytes(0)?;
+    let mut charge = relate_core::tokens::WorkspaceCharge::empty();
     let mut acc = TopKAccumulator::new(limit, skip, spec.ascending);
     let mut on_inner = |f: &[SlotValue]| -> Result<BatchFlow> {
         let SlotValue::Node(nid) = f[spec.slot as usize] else {
@@ -605,7 +612,7 @@ fn exec_topk(
                 .unwrap_or(Value::Null),
             id: nid,
         };
-        acc.push(entry, view, &mut retained)?;
+        acc.push(entry, view, &mut charge)?;
         Ok(BatchFlow::Continue)
     };
     emit_slots(spec.input, view, walks, params, frame, &mut on_inner)?;

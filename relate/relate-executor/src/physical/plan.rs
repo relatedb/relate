@@ -382,14 +382,25 @@ impl PhysicalOp {
                 preferred,
                 fallback,
             } => {
+                let merge = |dst: &mut Vec<Option<OrderedPostedWalk>>,
+                             src: Vec<Option<OrderedPostedWalk>>| {
+                    if dst.len() < src.len() {
+                        dst.resize_with(src.len(), || None);
+                    }
+                    for (slot, w) in src.into_iter().enumerate() {
+                        if w.is_some() {
+                            dst[slot] = w;
+                        }
+                    }
+                };
                 let mut pref_walks = Vec::new();
                 if preferred.open_arm(view, params, &mut pref_walks) {
-                    *walks = pref_walks;
+                    merge(walks, pref_walks);
                     true
                 } else {
                     let mut fb_walks = Vec::new();
                     if fallback.open_arm(view, params, &mut fb_walks) {
-                        *walks = fb_walks;
+                        merge(walks, fb_walks);
                         true
                     } else {
                         false
