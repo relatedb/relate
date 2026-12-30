@@ -259,6 +259,29 @@ fn compile_node_projections(
     Some((columns, phys_items.into_boxed_slice()))
 }
 
+/// Wrap a node-slot source in `Project` (1 slot) and an optional `Limit` when
+/// paging is non-trivial.
+pub(super) fn project_and_page(
+    source: PhysicalOp,
+    items: Box<[PhysicalExpr]>,
+    skip: PageBound,
+    limit: Option<PageBound>,
+) -> PhysicalOp {
+    let mut root = PhysicalOp::Project {
+        input: Box::new(source),
+        items,
+        slot_count: 1,
+    };
+    if skip != PageBound::Const(0) || limit.is_some() {
+        root = PhysicalOp::Limit {
+            input: Box::new(root),
+            skip,
+            limit,
+        };
+    }
+    root
+}
+
 /// The projection and paging every node-scan shape shares, over its row source.
 fn finish_node_plan(
     filtered_op: PhysicalOp,
@@ -269,20 +292,7 @@ fn finish_node_plan(
     pattern_prop_params: Vec<Box<str>>,
 ) -> Option<PhysicalPlan> {
     let (columns, phys_items) = compile_node_projections(items, node_var)?;
-
-    let mut root = PhysicalOp::Project {
-        input: Box::new(filtered_op),
-        items: phys_items,
-        slot_count: 1,
-    };
-
-    if skip_cnt != PageBound::Const(0) || limit_cnt.is_some() {
-        root = PhysicalOp::Limit {
-            input: Box::new(root),
-            skip: skip_cnt,
-            limit: limit_cnt,
-        };
-    }
+    let root = project_and_page(filtered_op, phys_items, skip_cnt, limit_cnt);
 
     Some(PhysicalPlan {
         columns: columns.into(),

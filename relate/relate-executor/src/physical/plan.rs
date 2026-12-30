@@ -71,6 +71,21 @@ impl PageBound {
         }
     }
 
+    /// Resolve and validate `skip` then `limit` in interpreter order, returning
+    /// `Ok(None)` when `LIMIT 0` short-circuits the page.
+    pub(crate) fn resolve_page(
+        skip: &Self,
+        limit: Option<&Self>,
+        params: &BTreeMap<String, Value>,
+    ) -> Result<Option<(usize, Option<usize>)>> {
+        let skip = skip.resolve(params)?;
+        let limit = limit.map(|b| b.resolve(params)).transpose()?;
+        if limit == Some(0) {
+            return Ok(None);
+        }
+        Ok(Some((skip, limit)))
+    }
+
     pub(crate) fn estimated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + match self {
@@ -291,21 +306,56 @@ pub(crate) enum PhysicalOp {
     },
 }
 
+fn open_ordered_scan(
+    view: &ExecGraph<'_>,
+    params: &BTreeMap<String, Value>,
+    label: &str,
+    key: &str,
+    direction: crate::graph::Extremum,
+    window: Option<&OrderedWindow>,
+) -> Option<OrderedPostedWalk> {
+    if view.has_property_defaults() || !view.sees_exact_base_stats() {
+        return None;
+    }
+    let resolved_window = window.and_then(|w| {
+        crate::exec::pushdown::RangeWindow::from_mixed_conjuncts(
+            &w.var,
+            &w.key_name,
+            &w.conjuncts,
+            params,
+        )
+    });
+    resolved_window
+        .and_then(|rw| {
+            view.base().ordered_posted_walk_in_window_unrecorded(
+                label,
+                key,
+                direction,
+                view.snapshot_ts(),
+                &rw.lower,
+                &rw.upper,
+            )
+        })
+        .or_else(|| {
+            view.base().ordered_posted_walk_unrecorded(
+                label,
+                key,
+                direction,
+                view.snapshot_ts(),
+                OrderedWalkStart::Open,
+            )
+        })
+}
+
 impl PhysicalOp {
-    /// Open every ordered index read under this operator (ADR-1083): the
-    /// view must be the latest committed state ([`ExecGraph::sees_exact_base_stats`]
-    /// — order-map completeness is a statement about it, because the
-    /// unpostable mark is live-reconciled), the label must carry no property
-    /// defaults (a cached plan cannot know of a default added after it
-    /// compiled) and the walk itself must build (the index's order map is
-    /// complete over one key family and no commit has landed since). Each
-    /// walk is built here, before any row flows. `false` declines this arm.
-    fn open_walks(
+    /// Open every ordered index read under one concrete operator arm (ADR-1083):
+    /// returns the walks opened for that arm, or `None` if any ordered read is
+    /// ineligible at open time.
+    fn open_arm(
         &self,
         view: &ExecGraph<'_>,
         params: &BTreeMap<String, Value>,
         walks: &mut Vec<Option<OrderedPostedWalk>>,
-        use_fallback: &mut bool,
     ) -> bool {
         match self {
             Self::OrderedIndexScan {
@@ -316,46 +366,9 @@ impl PhysicalOp {
                 window,
                 ..
             } => {
-                if view.has_property_defaults() || !view.sees_exact_base_stats() {
-                    return false;
-                }
-                let resolved_window = window.as_deref().and_then(|w| {
-                    crate::exec::pushdown::RangeWindow::from_mixed_conjuncts(
-                        &w.var,
-                        &w.key_name,
-                        &w.conjuncts,
-                        params,
-                    )
-                });
-                let opened = match resolved_window {
-                    Some(rw) => view
-                        .base()
-                        .ordered_posted_walk_in_window_unrecorded(
-                            label,
-                            key,
-                            *direction,
-                            view.snapshot_ts(),
-                            &rw.lower,
-                            &rw.upper,
-                        )
-                        .or_else(|| {
-                            view.base().ordered_posted_walk_unrecorded(
-                                label,
-                                key,
-                                *direction,
-                                view.snapshot_ts(),
-                                OrderedWalkStart::Open,
-                            )
-                        }),
-                    None => view.base().ordered_posted_walk_unrecorded(
-                        label,
-                        key,
-                        *direction,
-                        view.snapshot_ts(),
-                        OrderedWalkStart::Open,
-                    ),
-                };
-                let Some(opened) = opened else {
+                let Some(opened) =
+                    open_ordered_scan(view, params, label, key, *direction, window.as_deref())
+                else {
                     return false;
                 };
                 let at = usize::from(*walk);
@@ -369,26 +382,54 @@ impl PhysicalOp {
                 preferred,
                 fallback,
             } => {
-                if preferred.open_walks(view, params, walks, use_fallback) {
-                    *use_fallback = false;
+                let mut pref_walks = Vec::new();
+                if preferred.open_arm(view, params, &mut pref_walks) {
+                    *walks = pref_walks;
                     true
                 } else {
-                    walks.clear();
-                    *use_fallback = true;
-                    fallback.open_walks(view, params, walks, use_fallback)
+                    let mut fb_walks = Vec::new();
+                    if fallback.open_arm(view, params, &mut fb_walks) {
+                        *walks = fb_walks;
+                        true
+                    } else {
+                        false
+                    }
                 }
             }
             Self::Filter { input, .. }
             | Self::FilterExpr { input, .. }
             | Self::Project { input, .. }
             | Self::Limit { input, .. }
-            | Self::TopK { input, .. } => input.open_walks(view, params, walks, use_fallback),
-            Self::Concat { arms } => arms
-                .iter()
-                .all(|arm| arm.open_walks(view, params, walks, use_fallback)),
+            | Self::TopK { input, .. } => input.open_arm(view, params, walks),
+            Self::Concat { arms } => arms.iter().all(|arm| arm.open_arm(view, params, walks)),
             Self::ConstantProject { .. } | Self::NodeIndexSeek { .. } | Self::NodeScan { .. } => {
                 true
             }
+        }
+    }
+
+    /// Resolve any root `ChooseAccess` and open every ordered walk of the
+    /// chosen arm in one step, borrowing the selected root (zero cloning).
+    fn open<'a>(
+        &'a self,
+        view: &ExecGraph<'_>,
+        params: &BTreeMap<String, Value>,
+    ) -> Option<OpenedWalks<'a>> {
+        let open_one = |op: &'a Self, _used_fallback: bool| -> Option<OpenedWalks<'a>> {
+            let mut walks = Vec::new();
+            op.open_arm(view, params, &mut walks).then(|| OpenedWalks {
+                root: op,
+                walks: RefCell::new(walks),
+                #[cfg(test)]
+                used_fallback: _used_fallback,
+            })
+        };
+        match self {
+            Self::ChooseAccess {
+                preferred,
+                fallback,
+            } => open_one(preferred, false).or_else(|| open_one(fallback, true)),
+            _ => open_one(self, false),
         }
     }
 
@@ -458,20 +499,27 @@ impl PhysicalOp {
     }
 }
 
-/// The open-time state for a [`PhysicalPlan`]: opened ordered walks plus the
-/// access-choice verdict (zero plan cloning).
-pub(crate) struct OpenedWalks {
+/// The open-time state for a [`PhysicalPlan`]: the selected root operator plus
+/// its opened ordered walks (zero plan cloning).
+pub(crate) struct OpenedWalks<'a> {
+    root: &'a PhysicalOp,
     walks: RefCell<Vec<Option<OrderedPostedWalk>>>,
-    use_fallback: bool,
+    #[cfg(test)]
+    used_fallback: bool,
 }
 
-impl OpenedWalks {
+impl<'a> OpenedWalks<'a> {
+    pub(crate) fn root(&self) -> &'a PhysicalOp {
+        self.root
+    }
+
     pub(crate) fn take(&self, walk: u16) -> Option<OrderedPostedWalk> {
         self.walks.borrow_mut().get_mut(usize::from(walk))?.take()
     }
 
+    #[cfg(test)]
     pub(crate) fn used_fallback(&self) -> bool {
-        self.use_fallback
+        self.used_fallback
     }
 }
 
@@ -493,19 +541,12 @@ pub struct PhysicalPlan {
 impl PhysicalPlan {
     /// Open this cached plan on `view` with `params` (ADR-1083). `None` sends
     /// the statement to the interpreter before any row or column flows.
-    pub(crate) fn open(
-        &self,
+    pub(crate) fn open<'a>(
+        &'a self,
         view: &ExecGraph<'_>,
         params: &BTreeMap<String, Value>,
-    ) -> Option<OpenedWalks> {
-        let mut walks = Vec::new();
-        let mut use_fallback = false;
-        self.root
-            .open_walks(view, params, &mut walks, &mut use_fallback)
-            .then(|| OpenedWalks {
-                walks: RefCell::new(walks),
-                use_fallback,
-            })
+    ) -> Option<OpenedWalks<'a>> {
+        self.root.open(view, params)
     }
 
     pub fn estimated_bytes(&self) -> usize {

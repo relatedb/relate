@@ -25,7 +25,7 @@ pub(crate) enum PhysicalTerminal<'a, 'b> {
 pub(crate) fn execute_physical_read(
     view: &ExecGraph<'_>,
     plan: &PhysicalPlan,
-    walks: &OpenedWalks,
+    walks: &OpenedWalks<'_>,
     params: &BTreeMap<String, Value>,
     terminal: PhysicalTerminal<'_, '_>,
 ) -> Result<QueryResult> {
@@ -62,7 +62,7 @@ pub(crate) fn execute_physical_read(
                 Ok(BatchFlow::Continue)
             };
             emit_rows(
-                &plan.root,
+                walks.root(),
                 view,
                 walks,
                 params,
@@ -102,7 +102,7 @@ pub(crate) fn execute_physical_read(
                 Ok(BatchFlow::Continue)
             };
             emit_rows(
-                &plan.root,
+                walks.root(),
                 view,
                 walks,
                 params,
@@ -170,13 +170,11 @@ fn emit_rows(
             }
         }
         PhysicalOp::Limit { input, skip, limit } => {
-            // Both bounds resolve and validate before the `LIMIT 0`
-            // short-circuit, skip first, as the interpreter does.
-            let skip = skip.resolve(params)?;
-            let limit = limit.as_ref().map(|b| b.resolve(params)).transpose()?;
-            if limit == Some(0) {
+            let Some((skip, limit)) =
+                super::plan::PageBound::resolve_page(skip, limit.as_ref(), params)?
+            else {
                 return Ok(BatchFlow::Stop);
-            }
+            };
             let mut skipped = 0;
             let mut taken = 0;
             let mut on_inner = |row: Vec<Value>| -> Result<BatchFlow> {
@@ -192,17 +190,6 @@ fn emit_rows(
                 Ok(flow)
             };
             emit_rows(input, view, walks, params, &mut on_inner, matched_rows)
-        }
-        PhysicalOp::ChooseAccess {
-            preferred,
-            fallback,
-        } => {
-            let chosen = if walks.used_fallback() {
-                fallback
-            } else {
-                preferred
-            };
-            emit_rows(chosen, view, walks, params, on_row, matched_rows)
         }
         _ => Err(Error::internal(
             "physical execution expects root operator producing rows",
@@ -415,13 +402,11 @@ struct TopKSpec<'a> {
     limit: Option<&'a super::plan::PageBound>,
 }
 
-/// Entry in the bounded `TopK` max-heap: ordered in the desired output order
-/// (`Value::order_by_cmp` reversed when `!ascending`, ties by ascending
-/// `NodeId`), so `BinaryHeap::peek` is always the worst retained element.
+/// Direction-free `TopK` entry: total order by `Value::order_by_cmp` then
+/// ascending `NodeId`.
 struct TopKEntry {
     key: Value,
     id: relate_core::NodeId,
-    ascending: bool,
 }
 
 impl TopKEntry {
@@ -429,6 +414,14 @@ impl TopKEntry {
         self.key
             .logical_bytes()
             .saturating_add(std::mem::size_of::<Self>() as u64)
+    }
+
+    fn cmp_dir(&self, other: &Self, ascending: bool) -> std::cmp::Ordering {
+        match self.key.order_by_cmp(&other.key) {
+            std::cmp::Ordering::Equal => self.id.cmp(&other.id),
+            ord if ascending => ord,
+            ord => ord.reverse(),
+        }
     }
 }
 
@@ -448,10 +441,138 @@ impl PartialOrd for TopKEntry {
 
 impl Ord for TopKEntry {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        match self.key.order_by_cmp(&other.key) {
-            std::cmp::Ordering::Equal => self.id.cmp(&other.id),
-            ord if self.ascending => ord,
-            ord => ord.reverse(),
+        self.cmp_dir(other, true)
+    }
+}
+
+/// Descending wrapper over [`TopKEntry`]: reverses key order while keeping
+/// ascending `NodeId` tie-breaks, so `BinaryHeap::peek` is always the worst
+/// retained entry for `DESC`.
+struct DescEntry(TopKEntry);
+
+impl PartialEq for DescEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for DescEntry {}
+
+impl PartialOrd for DescEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DescEntry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.cmp_dir(&other.0, false)
+    }
+}
+
+enum TopKAccumulator {
+    BoundedAsc {
+        heap: std::collections::BinaryHeap<TopKEntry>,
+        cap: usize,
+    },
+    BoundedDesc {
+        heap: std::collections::BinaryHeap<DescEntry>,
+        cap: usize,
+    },
+    All {
+        entries: Vec<TopKEntry>,
+        ascending: bool,
+    },
+}
+
+fn push_bounded<T: Ord>(
+    heap: &mut std::collections::BinaryHeap<T>,
+    cap: usize,
+    entry: T,
+    entry_bytes: u64,
+    evicted_bytes: impl Fn(&T) -> u64,
+    view: &ExecGraph<'_>,
+    retained: &mut crate::overlay::RetainedTotal,
+) -> Result<()> {
+    if heap.len() < cap {
+        retained.add_bytes(view, entry_bytes)?;
+        heap.push(entry);
+    } else if heap.peek().is_some_and(|worst| entry < *worst) {
+        let evicted = heap.pop().expect("heap non-empty");
+        let delta = entry_bytes.saturating_sub(evicted_bytes(&evicted));
+        if delta > 0 {
+            retained.add_bytes(view, delta)?;
+        }
+        heap.push(entry);
+    }
+    Ok(())
+}
+
+impl TopKAccumulator {
+    fn new(limit: Option<usize>, skip: usize, ascending: bool) -> Self {
+        match limit {
+            Some(lim) if ascending => Self::BoundedAsc {
+                heap: std::collections::BinaryHeap::new(),
+                cap: skip.saturating_add(lim),
+            },
+            Some(lim) => Self::BoundedDesc {
+                heap: std::collections::BinaryHeap::new(),
+                cap: skip.saturating_add(lim),
+            },
+            None => Self::All {
+                entries: Vec::new(),
+                ascending,
+            },
+        }
+    }
+
+    fn push(
+        &mut self,
+        entry: TopKEntry,
+        view: &ExecGraph<'_>,
+        retained: &mut crate::overlay::RetainedTotal,
+    ) -> Result<()> {
+        let bytes = entry.byte_size();
+        match self {
+            Self::BoundedAsc { heap, cap } => push_bounded(
+                heap,
+                *cap,
+                entry,
+                bytes,
+                TopKEntry::byte_size,
+                view,
+                retained,
+            ),
+            Self::BoundedDesc { heap, cap } => push_bounded(
+                heap,
+                *cap,
+                DescEntry(entry),
+                bytes,
+                |d| d.0.byte_size(),
+                view,
+                retained,
+            ),
+            Self::All { entries, .. } => {
+                retained.add_bytes(view, bytes)?;
+                entries.push(entry);
+                Ok(())
+            }
+        }
+    }
+
+    fn finish(self) -> Vec<TopKEntry> {
+        match self {
+            Self::BoundedAsc { heap, .. } => heap.into_sorted_vec(),
+            Self::BoundedDesc { heap, .. } => {
+                heap.into_sorted_vec().into_iter().map(|d| d.0).collect()
+            }
+            Self::All {
+                mut entries,
+                ascending,
+            } => {
+                entries.sort_by(|a, b| a.cmp_dir(b, ascending));
+                entries
+            }
         }
     }
 }
@@ -461,69 +582,37 @@ impl Ord for TopKEntry {
 /// (ADR-0395, ADR-1083 S2).
 fn exec_topk(
     view: &ExecGraph<'_>,
-    walks: &OpenedWalks,
+    walks: &OpenedWalks<'_>,
     params: &BTreeMap<String, Value>,
     frame: &mut [SlotValue],
     spec: TopKSpec<'_>,
     on_slot: &mut dyn FnMut(&[SlotValue]) -> Result<BatchFlow>,
 ) -> Result<BatchFlow> {
-    let skip = spec.skip.resolve(params)?;
-    let limit = spec.limit.map(|b| b.resolve(params)).transpose()?;
-    if limit == Some(0) {
+    let Some((skip, limit)) = super::plan::PageBound::resolve_page(spec.skip, spec.limit, params)?
+    else {
         return Ok(BatchFlow::Stop);
-    }
+    };
 
     let mut retained = view.retain_bytes(0)?;
-    let sorted: Vec<TopKEntry> = if let Some(lim) = limit {
-        let cap = skip.saturating_add(lim);
-        let mut heap: std::collections::BinaryHeap<TopKEntry> = std::collections::BinaryHeap::new();
-        let mut on_inner = |f: &[SlotValue]| -> Result<BatchFlow> {
-            let SlotValue::Node(nid) = f[spec.slot as usize] else {
-                return Ok(BatchFlow::Continue);
-            };
-            let entry = TopKEntry {
-                key: view
-                    .node_prop_resolved(nid, spec.key)
-                    .unwrap_or(Value::Null),
-                id: nid,
-                ascending: spec.ascending,
-            };
-            if heap.len() < cap {
-                retained.add_bytes(view, entry.byte_size())?;
-                heap.push(entry);
-            } else if heap.peek().is_some_and(|worst| entry < *worst) {
-                let evicted = heap.pop().expect("heap non-empty");
-                let delta = entry.byte_size().saturating_sub(evicted.byte_size());
-                if delta > 0 {
-                    retained.add_bytes(view, delta)?;
-                }
-                heap.push(entry);
-            }
-            Ok(BatchFlow::Continue)
+    let mut acc = TopKAccumulator::new(limit, skip, spec.ascending);
+    let mut on_inner = |f: &[SlotValue]| -> Result<BatchFlow> {
+        let SlotValue::Node(nid) = f[spec.slot as usize] else {
+            return Ok(BatchFlow::Continue);
         };
-        emit_slots(spec.input, view, walks, params, frame, &mut on_inner)?;
-        heap.into_sorted_vec()
-    } else {
-        let mut entries: Vec<TopKEntry> = Vec::new();
-        let mut on_inner = |f: &[SlotValue]| -> Result<BatchFlow> {
-            let SlotValue::Node(nid) = f[spec.slot as usize] else {
-                return Ok(BatchFlow::Continue);
-            };
-            let entry = TopKEntry {
-                key: view
-                    .node_prop_resolved(nid, spec.key)
-                    .unwrap_or(Value::Null),
-                id: nid,
-                ascending: spec.ascending,
-            };
-            retained.add_bytes(view, entry.byte_size())?;
-            entries.push(entry);
-            Ok(BatchFlow::Continue)
+        let entry = TopKEntry {
+            key: view
+                .node_prop_resolved(nid, spec.key)
+                .unwrap_or(Value::Null),
+            id: nid,
         };
-        emit_slots(spec.input, view, walks, params, frame, &mut on_inner)?;
-        entries.sort();
-        entries
+        acc.push(entry, view, &mut retained)?;
+        Ok(BatchFlow::Continue)
     };
+    emit_slots(spec.input, view, walks, params, frame, &mut on_inner)?;
+    // Honor the workspace calibration peak-hold hook while the retained sort
+    // buffer is alive at peak (ADR-0395 / memory-controls calibration).
+    relate_core::tokens::peak_hold(relate_core::tokens::peak_families::SORT);
+    let sorted = acc.finish();
 
     for entry in sorted.into_iter().skip(skip) {
         view.cancel_tick()?;

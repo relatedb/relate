@@ -382,24 +382,11 @@ impl RangeWindow {
         conjuncts: &[Expr],
         params: &BTreeMap<String, Value>,
     ) -> Option<Self> {
-        let mut lower = OrderedWalkStart::Open;
-        let mut upper = OrderedWalkStart::Open;
-        let mut found = false;
-        for conjunct in conjuncts {
-            let Some((side, bound)) = parse_property_bound(conjunct, var, key, params) else {
-                continue;
-            };
-            found = true;
-            match side {
-                BoundSide::Lower => lower = lower.tighter(bound, Extremum::Min)?,
-                BoundSide::Upper => upper = upper.tighter(bound, Extremum::Max)?,
-                BoundSide::Both => {
-                    lower = lower.tighter(bound.clone(), Extremum::Min)?;
-                    upper = upper.tighter(bound, Extremum::Max)?;
-                }
-            }
-        }
-        (found && lower.same_family(&upper)).then_some(RangeWindow { lower, upper })
+        let bounds: Vec<&Expr> = conjuncts
+            .iter()
+            .filter(|c| parse_property_bound(c, var, key, params).is_some())
+            .collect();
+        Self::from_conjuncts(var, key, &bounds, params)
     }
 }
 

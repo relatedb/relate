@@ -13,7 +13,7 @@
 //! - When `USING SCAN` is set or no RANGE index covers `(L, k)`, compile time
 //!   prunes the index alternative and emits `Project(TopK(NodeScan))` directly.
 
-use relate_ir::{rejects_null_property, Expr, NodePattern, OrderItem, UnaryOp};
+use relate_ir::{rejects_null_property, Expr, NodePattern, OrderItem};
 use relate_names::{NamedToken, PropKeyId, SmallName, Token};
 
 use super::plan::{OrderedWindow, PageBound, PhysicalExpr, PhysicalOp};
@@ -64,33 +64,71 @@ fn ordered_key(item: &OrderItem, node_var: &SmallName) -> Option<NamedToken<Prop
     Some((key.clone(), *key_id))
 }
 
-/// Whether `expr` guarantees `var.key IS NOT NULL`, including canonical
-/// `NOT (var.key IS NULL)` in addition to `relate_ir::rejects_null_property`.
-fn conjunct_rejects_null(expr: &Expr, var: &SmallName, key: &SmallName) -> bool {
-    if rejects_null_property(expr, var, key) {
-        return true;
-    }
-    if let Expr::Unary {
-        op: UnaryOp::Not,
-        expr: inner,
-    } = expr
-    {
-        if let Expr::Unary {
-            op: UnaryOp::IsNull,
-            expr: prop,
-        } = inner.as_ref()
-        {
-            if let Expr::Property {
-                expr: target,
-                key: prop_key,
-                ..
-            } = prop.as_ref()
+/// Compiled residual filter over slot 0: node bytecode for expressible
+/// entries/conjuncts plus general-evaluator `FilterExpr` wrappers for any
+/// remaining conjuncts.
+struct NodeResidual {
+    code: Option<NodeBytecode>,
+    general: Vec<Expr>,
+    bindings: Box<[(Box<str>, u16)]>,
+}
+
+impl NodeResidual {
+    fn compile(
+        node_var: &SmallName,
+        entries: Vec<(NamedToken<PropKeyId>, &Expr)>,
+        conjuncts: &[&Expr],
+    ) -> Option<Self> {
+        let mut compiled: Vec<&Expr> = Vec::new();
+        let mut general: Vec<Expr> = Vec::new();
+        for &c in conjuncts {
+            if NodeBytecode::compile_entries_and_exprs_in_scope(
+                Some(node_var),
+                Vec::new(),
+                vec![c],
+                ValueScope::none(),
+            )
+            .is_some()
             {
-                return matches!(target.as_ref(), Expr::Variable(v) if v == var) && prop_key == key;
+                compiled.push(c);
+            } else {
+                general.push(c.clone());
             }
         }
+        let code = if entries.is_empty() && compiled.is_empty() {
+            None
+        } else {
+            Some(NodeBytecode::compile_entries_and_exprs_in_scope(
+                Some(node_var),
+                entries,
+                compiled,
+                ValueScope::none(),
+            )?)
+        };
+        Some(Self {
+            code,
+            general,
+            bindings: super::compile::slot_bindings(Some(node_var)),
+        })
     }
-    false
+
+    fn wrap(&self, mut op: PhysicalOp) -> PhysicalOp {
+        if let Some(code) = &self.code {
+            op = PhysicalOp::Filter {
+                input: Box::new(op),
+                slot: 0,
+                predicate: code.clone(),
+            };
+        }
+        for expr in &self.general {
+            op = PhysicalOp::FilterExpr {
+                input: Box::new(op),
+                expr: expr.clone(),
+                bindings: self.bindings.clone(),
+            };
+        }
+        op
+    }
 }
 
 /// Everything [`compile_ordered_root`] needs from the surrounding match.
@@ -132,63 +170,16 @@ pub(super) fn compile_ordered_root(
         .any(|(k, v)| k.0 == key_token.0 && !matches!(v, Expr::Null))
         || conjuncts
             .iter()
-            .any(|c| conjunct_rejects_null(c, node_var, &key_token.0));
+            .any(|c| rejects_null_property(c, node_var, &key_token.0));
 
     let window_conjuncts: Vec<Expr> = conjuncts.iter().map(|c| (*c).clone()).collect();
-
-    // Residuals: the bytecode takes every inline entry and each conjunct it
-    // can express; a conjunct it declines runs through the general evaluator.
-    let mut compiled: Vec<&Expr> = Vec::new();
-    let mut general: Vec<&Expr> = Vec::new();
-    for c in conjuncts {
-        if NodeBytecode::compile_entries_and_exprs_in_scope(
-            Some(node_var),
-            Vec::new(),
-            vec![c],
-            ValueScope::none(),
-        )
-        .is_some()
-        {
-            compiled.push(c);
-        } else {
-            general.push(c);
-        }
-    }
-    let residual_code = if entries.is_empty() && compiled.is_empty() {
-        None
-    } else {
-        Some(NodeBytecode::compile_entries_and_exprs_in_scope(
-            Some(node_var),
-            entries,
-            compiled,
-            ValueScope::none(),
-        )?)
-    };
-    let bindings = super::compile::slot_bindings(Some(node_var));
-    let residual = |input: PhysicalOp| -> PhysicalOp {
-        let mut op = input;
-        if let Some(code) = &residual_code {
-            op = PhysicalOp::Filter {
-                input: Box::new(op),
-                slot: 0,
-                predicate: code.clone(),
-            };
-        }
-        for expr in &general {
-            op = PhysicalOp::FilterExpr {
-                input: Box::new(op),
-                expr: (*expr).clone(),
-                bindings: bindings.clone(),
-            };
-        }
-        op
-    };
+    let residual = NodeResidual::compile(node_var, entries, &conjuncts)?;
 
     let label_box: Option<Box<str>> = label.map(Box::from);
     let fallback = PhysicalOp::Project {
         input: Box::new(PhysicalOp::TopK {
-            input: Box::new(residual(PhysicalOp::NodeScan {
-                label: label_box.clone(),
+            input: Box::new(residual.wrap(PhysicalOp::NodeScan {
+                label: label_box,
                 out_slot: 0,
             })),
             slot: 0,
@@ -219,7 +210,7 @@ pub(super) fn compile_ordered_root(
             conjuncts: window_conjuncts.into_boxed_slice(),
         })
     });
-    let ordered_arm = residual(PhysicalOp::OrderedIndexScan {
+    let ordered_arm = residual.wrap(PhysicalOp::OrderedIndexScan {
         label: lbl.into(),
         key: key_text.into_boxed_str(),
         direction,
@@ -231,7 +222,7 @@ pub(super) fn compile_ordered_root(
         // ADR-0853 sort elision: non-null guard eliminates the null scan arm.
         ordered_arm
     } else {
-        let null_arm = residual(PhysicalOp::Filter {
+        let null_arm = residual.wrap(PhysicalOp::Filter {
             input: Box::new(PhysicalOp::NodeScan {
                 label: Some(lbl.into()),
                 out_slot: 0,
@@ -249,18 +240,7 @@ pub(super) fn compile_ordered_root(
         }
     };
 
-    let mut preferred = PhysicalOp::Project {
-        input: Box::new(ordered_source),
-        items: phys_items,
-        slot_count: 1,
-    };
-    if !matches!(skip, PageBound::Const(0)) || limit.is_some() {
-        preferred = PhysicalOp::Limit {
-            input: Box::new(preferred),
-            skip,
-            limit,
-        };
-    }
+    let preferred = super::compile::project_and_page(ordered_source, phys_items, skip, limit);
 
     Some(PhysicalOp::ChooseAccess {
         preferred: Box::new(preferred),
