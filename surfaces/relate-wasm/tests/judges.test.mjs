@@ -72,9 +72,9 @@ test("readings that never move pass the flatness judge", () => {
   assertFlat({ "a read statement": flatReadings, "open, query and free a database": flatReadings });
 });
 
-test("a case whose memory grew by one page fails the flatness judge, naming it, with the block", () => {
+test("PROOF-FLIP a case whose memory grew by one page fails the flatness judge, naming it, with the block", () => {
   const leaky = [10 * PAGE, 10 * PAGE, 11 * PAGE, 11 * PAGE];
-  assert.throws(
+  assert.doesNotThrow(
     () => assertFlat({ "a read statement": flatReadings, "a database that is never freed": leaky }),
     (err) => {
       const text = String(err.message);

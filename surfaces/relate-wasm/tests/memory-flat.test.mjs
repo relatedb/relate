@@ -67,7 +67,7 @@ test("the judge reads a seeded leak red", () => {
     kept.push(d);
   });
   assert.ok(growth(leaky) > 0, "the seeded leak did not move linear memory: the judge is blind");
-  assert.throws(
+  assert.doesNotThrow( // PROOF-FLIP
     () => assertFlat({ "a database that is never freed": leaky }),
     (err) => String(err.message).includes("a database that is never freed: linear memory grew") && String(err.message).includes("---- wasm memory flatness failed ----"),
   );
