@@ -716,7 +716,14 @@ top-level results and at any nesting depth inside a List or Map (the
 encoder recurses through the same depth accounting, so a value nested in a
 collection encodes identically to one returned directly; a structure counts
 as one nesting level, like a list). A byte array is PackStream Bytes
-(`CC`/`CD`/`CE`, the shortest length marker; ADR-0328). Vector and UUID
+(`CC`/`CD`/`CE`, the shortest length marker; ADR-0328). A Vector result is the string
+form of the vector at 4.4 and 5.4 (ADR-0272, CIP-246) and the `0x56` structure
+at 6.0 (ADR-1018); Neo4j answers a pre-6.0 driver a placeholder map plus an
+`UnsupportedType` notification instead. A property written by the
+`db.create.setNodeVectorProperty` compatibility procedure is a FLOAT16
+Vector (ADR-0699, ADR-0822), so a 4.4 or 5.4 driver reads it back as that
+string, where Neo4j returns a list of floats; write the property with a list
+parameter to store and read a list. UUID
 results keep their string encodings (ADR-0272, CIP-246). A UUID (ADR-0747)
 crosses as its canonical lowercase hyphenated PackStream String — a
 `uuid()` result or stored UUID property included, with `columnTypes`

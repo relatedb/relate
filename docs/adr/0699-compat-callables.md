@@ -124,9 +124,17 @@ Known divergences from upstream, accepted for the seed set: non-empty
 `identProps` on `apoc.merge.relationship` is ignored (no Cypher map-splat
 into a MERGE pattern exists; graphrag always passes `{}`);
 `apoc.create.addLabels` takes a single node, not a node-or-list; the vector
-procedures store the plain list with no fp32 coercion or non-null validation
-(the property `SET` is the documented equivalent — embeddings are list
-properties here). A later entry that needs more fidelity is a Rust producer,
+procedures store what `vector()` builds for the value, a FLOAT16 vector under
+the default stored kind ([ADR-0822](./0822-embedding-producer-default-precision.md)),
+where Neo4j stores a float32 list: the value reads back rounded to half
+precision, `valueType()` reports `VECTOR<FLOAT16 NOT NULL>(n)` rather than
+`LIST<FLOAT NOT NULL>`, and over Bolt 4.4 and 5.4 it is the string form of
+the vector, not a list (Bolt 6.0 carries the `0x56` structure). The kind is
+kept on purpose: a list coordinate costs 48 bytes resident against 2. A
+client that needs a list at full precision stores the property itself with
+`SET n.key = $list`; `toFloatList(n.key)` turns a stored vector into a list
+but keeps the half-precision values. No validation of non-null elements is
+added. A later entry that needs more fidelity is a Rust producer,
 form 1 — the table is for what Cypher can say.
 
 ## Alternatives considered
