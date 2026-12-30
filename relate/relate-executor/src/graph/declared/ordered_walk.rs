@@ -148,26 +148,34 @@ impl WalkCursor {
     }
 }
 
+/// One explicit position of an [`OrderedPostedWalk`]: either between key
+/// buckets (`Between`) or paused mid-bucket after `after` (`MidBucket`).
+enum WalkPosition {
+    Between(WalkCursor),
+    MidBucket { key: OrderKey, after: NodeId },
+}
+
 /// A position in one range index's key order at a snapshot.
 pub(crate) struct OrderedPostedWalk {
     pair: (relate_names::LabelId, relate_names::PropKeyId),
     ts: u64,
     direction: Extremum,
-    /// Where the next step begins; advances to `Exclusive(key)` after each bucket.
-    cursor: WalkCursor,
+    /// Where the next step begins.
+    position: WalkPosition,
     /// Opposite-end bound where the walk stops (`WalkCursor::Open` for unbounded).
     stop: WalkCursor,
-    /// Resume point inside a tied bucket whose remaining postings were not
-    /// copied in the previous [`Graph::next_ordered_chunk_at`] call:
-    /// `(key, last_probed_id)`.
-    in_bucket: Option<(OrderKey, NodeId)>,
 }
 
 impl OrderedPostedWalk {
-    /// The walk's one transition: resume strictly past `key`.
+    /// Resume strictly past `key`.
     fn advance_past(&mut self, key: OrderKey) {
-        self.in_bucket = None;
-        self.cursor = WalkCursor::Exclusive(key);
+        self.position = WalkPosition::Between(WalkCursor::Exclusive(key));
+    }
+
+    /// Park inside `key`'s bucket right after `after` so the next chunk
+    /// continues in ascending id order without re-copying earlier postings.
+    fn park_in_bucket(&mut self, key: OrderKey, after: NodeId) {
+        self.position = WalkPosition::MidBucket { key, after };
     }
 
     pub(super) fn pair(&self) -> (relate_names::LabelId, relate_names::PropKeyId) {
@@ -307,9 +315,8 @@ impl Graph {
             pair,
             ts,
             direction,
-            cursor,
+            position: WalkPosition::Between(cursor),
             stop: WalkCursor::Open,
-            in_bucket: None,
         })
     }
 
@@ -349,9 +356,8 @@ impl Graph {
             pair,
             ts,
             direction,
-            cursor,
+            position: WalkPosition::Between(cursor),
             stop,
-            in_bucket: None,
         })
     }
 
@@ -368,7 +374,10 @@ impl Graph {
         let Some(st) = self.indexes.range_pairs.get(&walk.pair) else {
             return WalkOutcome::Gone;
         };
-        let (from, inclusive) = walk.cursor.step_parts();
+        let (from, inclusive) = match &walk.position {
+            WalkPosition::Between(cursor) => cursor.step_parts(),
+            WalkPosition::MidBucket { key, .. } => (Some(key), false),
+        };
         let Some((key, postings)) = st.step_from_bound(from, inclusive, walk.direction) else {
             return WalkOutcome::Exhausted;
         };
@@ -514,20 +523,27 @@ impl Graph {
         }
         let (pair, ts) = (walk.pair, walk.ts);
         loop {
-            let (key, mut chunk, mut has_more) = if let Some((key, after)) = walk.in_bucket.take() {
-                match self.copy_key_chunk(pair, &key, Some(after), cap) {
-                    WalkOutcome::Found((c, m)) => (key, c, m),
-                    WalkOutcome::Exhausted => {
-                        walk.advance_past(key);
-                        continue;
+            let (key, mut chunk, mut has_more) = match std::mem::replace(
+                &mut walk.position,
+                WalkPosition::Between(WalkCursor::Open),
+            ) {
+                WalkPosition::MidBucket { key, after } => {
+                    match self.copy_key_chunk(pair, &key, Some(after), cap) {
+                        WalkOutcome::Found((c, m)) => (key, c, m),
+                        WalkOutcome::Exhausted => {
+                            walk.advance_past(key);
+                            continue;
+                        }
+                        WalkOutcome::Gone => return WalkOutcome::Gone,
                     }
-                    WalkOutcome::Gone => return WalkOutcome::Gone,
                 }
-            } else {
-                match self.step_key(walk, |p| p.copy_lowest_after(None, cap)) {
-                    WalkOutcome::Found((key, (c, m))) => (key, c, m),
-                    WalkOutcome::Exhausted => return WalkOutcome::Exhausted,
-                    WalkOutcome::Gone => return WalkOutcome::Gone,
+                WalkPosition::Between(cursor) => {
+                    walk.position = WalkPosition::Between(cursor);
+                    match self.step_key(walk, |p| p.copy_lowest_after(None, cap)) {
+                        WalkOutcome::Found((key, (c, m))) => (key, c, m),
+                        WalkOutcome::Exhausted => return WalkOutcome::Exhausted,
+                        WalkOutcome::Gone => return WalkOutcome::Gone,
+                    }
                 }
             };
 
@@ -542,7 +558,7 @@ impl Graph {
                         if live.len() >= cap {
                             let more = iter.peek().is_some() || has_more;
                             if more {
-                                walk.in_bucket = Some((key, id));
+                                walk.park_in_bucket(key, id);
                             } else {
                                 walk.advance_past(key);
                             }
