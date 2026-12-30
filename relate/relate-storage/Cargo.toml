@@ -58,7 +58,7 @@ rkyv = { version = "0.8", default-features = false, features = ["std", "alloc", 
 # encode/decode (ADR-0665) serializes through: `files` for the vortex file
 # format reader/writer; zstd (default) stays off — no native C++ build
 # rides the feature. Optional: the vortex-store feature alone turns it on.
-vortex = { version = "0.95", default-features = false, features = ["files"], optional = true }
+vortex = { version = "0.99", default-features = false, features = ["files"], optional = true }
 # The rkyv codec's name dictionary: one insertion-ordered set serves both
 # the id→name and name→id directions, so a name is stored once.
 indexmap = { workspace = true, optional = true }
