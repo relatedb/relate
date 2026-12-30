@@ -167,10 +167,12 @@ impl ProfileTick<'_> {
     }
 
     /// Record a clause whose output is already held as `Vec<Vec<Value>>`
-    /// (physical-plan execution, ADR-0914) without materializing `Row` maps.
-    pub(crate) fn record_values(&self, clause: usize, rows: u64, memory_bytes: u64) {
+    /// (physical-plan execution, ADR-0914, or statistics short-circuit,
+    /// REL8-4290) without materializing `Row` maps. `rows: None` records an
+    /// uncounted swallowed head clause (ADR-0866).
+    pub(crate) fn record_values(&self, clause: usize, rows: Option<u64>, memory_bytes: u64) {
         let own = DeltaSnapshot::now(self.graph).since(self.start);
-        self.record_facts(clause, own, Some(rows), memory_bytes, None);
+        self.record_facts(clause, own, rows, memory_bytes, None);
     }
 
     fn record_facts(

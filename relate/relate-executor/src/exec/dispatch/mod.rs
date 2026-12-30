@@ -176,10 +176,29 @@ fn run_clauses_mode(
     // runs the part; a filter a closed `false` conjunct kills runs as
     // `WHERE false`. Judged once per part, ahead of every dispatch branch.
     let clauses = &*check_part_closed_conjuncts(ctx, clauses)?;
-    if profile.is_none() {
-        if let Some(result) = stats_short_circuit(ctx, clauses, &rows, scope)? {
-            return Ok((Vec::new(), Some(result)));
+    // One stats short-circuit decision for both plain and PROFILE runs
+    // (REL8-4290): when PROFILE is attached, wrap the short-circuit in a
+    // `ProfileTick` so PROFILE narrates the exact counter/index path that
+    // answered rather than falling through to a full scan.
+    let stats_tick = profile.map(|site| profile_tick(graph, site));
+    if let Some(result) = stats_short_circuit(ctx, clauses, &rows, scope)? {
+        if let (Some(site), Some(tick)) = (profile, stats_tick) {
+            let out_rows = result.rows.len() as u64;
+            let mem = crate::eval::values_logical_bytes(&result.rows);
+            if clauses.len() > 1 {
+                // ADR-0866: the stats short-circuit answers without scanning
+                // individual MATCH bindings, so clause 0 leaves Rows uncounted
+                // (`None`) while the terminal clause reports `out_rows`.
+                tick.record_values(0, None, 0);
+                record_fused_clauses(site, 1, clauses.len() - 1, Some(out_rows), mem);
+            } else {
+                tick.record_values(0, Some(out_rows), mem);
+            }
         }
+        return Ok((Vec::new(), Some(result)));
+    }
+    drop(stats_tick);
+    if profile.is_none() {
         if let Some(head) = generator_seeded_tail(clauses) {
             return run_generator_batches(mode, ctx.at_clause_offset(1), head, rows, qctx, scope);
         }

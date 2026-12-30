@@ -62,8 +62,8 @@ impl<'a> SeedShape<'a> {
 /// The statistics short-circuits, one ladder: the count-only operator
 /// (LABS-370), the label-set groups (ADR-0589), and the index-backed
 /// aggregates over one labeled property (ADR-0611) — tried in order behind
-/// one eligibility gate. Only invoked without a PROFILE site attached, and
-/// only over a whole-population seed (one unbound row) or a single bound
+/// one eligibility gate, shared by both plain and `PROFILE` runs (REL8-4290),
+/// over a whole-population seed (one unbound row) or a single bound
 /// `CALL (x) { … }` seed row (ADR-0689).
 ///
 /// `Ok(None)` = no rung took the statement (or the view or seed is not
