@@ -6,9 +6,10 @@ use std::sync::Arc;
 use relate_core::{Value, ValueMap};
 
 use super::civil::{self, UNPACKED_MAX};
+use super::vector;
 use super::{
     COUNT_ESCAPE, TAG_BYTES, TAG_FALSE, TAG_FLOAT, TAG_INT, TAG_JSON, TAG_LIST, TAG_MAP, TAG_NULL,
-    TAG_STR, TAG_TEMPORAL, TAG_TRUE,
+    TAG_STR, TAG_TEMPORAL, TAG_TRUE, TAG_VECTOR,
 };
 use crate::adjacency::bitpack::unzigzag;
 
@@ -94,7 +95,9 @@ pub(crate) enum ValueRef<'a> {
     Str(StrRef<'a>),
     List(ListView<'a>),
     Map(MapView<'a>),
-    /// A point, uuid or vector value: its tagged-JSON bytes.
+    /// A vector value: its payload body, decoded by `vector::read_vector`.
+    Vector(&'a [u8]),
+    /// A point or uuid value: its tagged-JSON bytes.
     Json(&'a [u8]),
     /// A byte array: its raw bytes (ADR-0915).
     Bytes(&'a [u8]),
@@ -153,6 +156,11 @@ fn read<'a>(tag: u8, buf: &'a [u8]) -> (ValueRef<'a>, usize) {
             let len = get_varint(buf, &mut at) as usize;
             at += len;
             ValueRef::Bytes(&buf[at - len..at])
+        }
+        TAG_VECTOR => {
+            let len = get_varint(buf, &mut at) as usize;
+            at += len;
+            ValueRef::Vector(&buf[at - len..at])
         }
         TAG_JSON | TAG_TEMPORAL => {
             let len = get_varint(buf, &mut at) as usize;
@@ -217,6 +225,18 @@ impl<'a> ValueRef<'a> {
         }
     }
 
+    /// The dimension of a vector value, read from its record head without
+    /// decoding the coordinates; `None` for every other value.
+    pub(crate) fn vector_dim(&self) -> Option<usize> {
+        match self {
+            ValueRef::Vector(body) => {
+                Some(vector::vector_dim(body).expect("record vectors were encoded by us"))
+            }
+            ValueRef::Borrowed(Value::Vector { coords, .. }) => Some(coords.len()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn to_owned(&self) -> Value {
         match self {
             ValueRef::Null => Value::Null,
@@ -235,6 +255,9 @@ impl<'a> ValueRef<'a> {
             ValueRef::Bytes(b) => Value::Bytes((*b).into()),
             ValueRef::Json(json) | ValueRef::Temporal(json) => {
                 serde_json::from_slice(json).expect("record JSON values were encoded by us")
+            }
+            ValueRef::Vector(body) => {
+                vector::read_vector(body).expect("record vectors were encoded by us")
             }
             ValueRef::Borrowed(value) => (*value).clone(),
         }

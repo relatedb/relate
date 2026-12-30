@@ -389,6 +389,11 @@ impl GroupKey {
             // string of the same length.
             ValueRef::Bytes(b) => Some(TAG + HDR + b.len() as u64),
             ValueRef::Borrowed(v) => Self::for_property_index(v).map(|k| k.logical_bytes()),
+            // A vector keys to its boxed element slice, priced from its
+            // dimension alone: the coordinates are never decoded.
+            ValueRef::Vector(_) => value
+                .vector_dim()
+                .map(|dim| boxed_norm_num_slice_bytes(size_of::<NormVector>(), dim)),
             ValueRef::List(_) | ValueRef::Map(_) | ValueRef::Json(_) => {
                 Self::for_property_index(&value.to_owned()).map(|k| k.logical_bytes())
             }

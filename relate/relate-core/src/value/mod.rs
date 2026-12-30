@@ -331,6 +331,20 @@ impl Value {
         Self::try_vector(coord, coords).unwrap_or_else(|message| panic!("{message}"))
     }
 
+    /// [`Value::vector`] for coordinates already known to conform to
+    /// `coord`, as those read back from a record this process wrote: the
+    /// constructor minus its per-coordinate walk, which a debug build still
+    /// runs through the invariant seam (ADR-0983). Internal to the engine's
+    /// packed record read; never for bytes from outside the process.
+    #[doc(hidden)]
+    pub fn vector_trusted(coord: VectorCoordKind, coords: VectorCoords) -> Self {
+        crate::debug_invariant!(
+            coords.invariant_violation(coord).is_ok(),
+            "trusted vector coordinates conform to their kind"
+        );
+        Value::Vector { coord, coords }
+    }
+
     /// Share one node across every row that clones this value.
     pub fn from_node(node: Node) -> Self {
         Value::Node(Arc::new(node))

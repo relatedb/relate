@@ -10,6 +10,7 @@
 //! are defined here and nowhere else.
 
 use std::fmt;
+use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -264,11 +265,29 @@ fn narrow_legacy_f32(
         .map_err(|e| DurableError::Invalid(e.to_string()))
 }
 
-fn chunks<const N: usize, T>(bytes: &[u8], read: impl Fn([u8; N]) -> T) -> Vec<T> {
+fn chunks<const N: usize, T>(bytes: &[u8], read: impl Fn([u8; N]) -> T) -> Arc<[T]> {
     // The caller checked `bytes.len() == dim * N`, so there is no remainder.
     let (chunks, rest) = bytes.as_chunks::<N>();
     debug_assert!(rest.is_empty());
+    // An exact-size slice iterator collects straight into the shared
+    // buffer: one allocation, no intermediate `Vec`.
     chunks.iter().map(|c| read(*c)).collect()
+}
+
+impl VectorCoords {
+    /// The buffer of `family` read from bytes this process wrote with
+    /// [`VectorCoords::write_durable_bytes`] from a conforming vector: the
+    /// in-memory record's read, which skips the validation
+    /// [`decode_durable_bytes`] runs on bytes from outside. A byte string
+    /// that is not whole coordinates of `family` is a caller bug (it panics),
+    /// never a fabricated buffer.
+    pub fn from_trusted_le_bytes(family: VectorFamily, bytes: &[u8]) -> VectorCoords {
+        assert!(
+            bytes.len().is_multiple_of(family.width()),
+            "trusted vector bytes are whole coordinates"
+        );
+        VectorCoords::from_le_bytes(family, bytes)
+    }
 }
 
 #[cfg(test)]
@@ -288,6 +307,29 @@ mod tests {
             (coords.len() * coords.family().width()).div_ceil(3) * 4
         );
         decode_durable(kind, family, coords.len(), &text).unwrap()
+    }
+
+    #[test]
+    fn the_trusted_read_agrees_with_the_checked_decode_for_every_family() {
+        for coords in [
+            VectorCoords::from_f32(vec![0.5f32, -1.25, f32::MAX]),
+            VectorCoords::from_f64(vec![0.1f64, -2.5e300]),
+            VectorCoords::from_int(vec![-3i64, i64::MAX]),
+            VectorCoords::from_f16_bits(vec![0x3c00u16, 0x0001]),
+            VectorCoords::from_bf16_bits(vec![0x3f80u16, 0xc020]),
+            VectorCoords::from_f32(Vec::<f32>::new()),
+        ] {
+            let (_, bytes) = coords.to_durable_bytes();
+            let trusted = VectorCoords::from_trusted_le_bytes(coords.family(), &bytes);
+            assert_eq!(trusted, coords);
+            assert_eq!(trusted.to_durable_bytes(), coords.to_durable_bytes());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "whole coordinates")]
+    fn the_trusted_read_refuses_a_partial_coordinate() {
+        VectorCoords::from_trusted_le_bytes(VectorFamily::F32, &[0u8; 5]);
     }
 
     #[test]
