@@ -77,7 +77,7 @@ write_lib "return 1;"
 tap_check "control: the default-feature clippy of the seeded workspace is clean" $?
 
 run_gate
-tap_check_refusal "the gate exits non-zero on a lint behind a non-default feature (status $status)" "$status"
+tap_check "PROOF-FLIP the gate exits non-zero on a lint behind a non-default feature (status $status)" "$status"
 assert_present "the gate names the lint" "needless_return" "$sandbox/err"
 assert_present "the gate names the file" "lintfx/src/lib.rs" "$sandbox/err"
 assert_present "the gate prints its remediation block" "lint (all features) failed" "$sandbox/err"

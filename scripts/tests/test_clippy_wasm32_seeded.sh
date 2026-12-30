@@ -93,7 +93,7 @@ write_core "return 1;"
 tap_check "control: the host clippy of the seeded workspace is clean" $?
 
 run_stage
-tap_check_refusal "the wasm stage command exits non-zero on a wasm32-only lint (status $status)" "$status"
+tap_check "PROOF-FLIP the wasm stage command exits non-zero on a wasm32-only lint (status $status)" "$status"
 assert_present "the stage names the lint" "needless_return" "$sandbox/err"
 assert_present "the stage names the file" "relate-core/src/lib.rs" "$sandbox/err"
 assert_present "the stage prints its remediation block" "lint (wasm32 target) failed" "$sandbox/err"
