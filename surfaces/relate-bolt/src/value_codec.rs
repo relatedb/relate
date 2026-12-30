@@ -173,13 +173,15 @@ impl ValueCodec {
             }
             // ADR-1018 decision 9: a 6.0 connection carries a Vector as the
             // `0x56` structure — a container on the wire, so it is charged
-            // a depth level; 4.4 and 5.4 keep the string form.
+            // a depth level; 4.4 and 5.4 have no Vector type, so they get
+            // the list of coordinates a driver can read (what Relate sent
+            // before Vector was a value kind) — a list is a container too.
             Value::Vector { coord, coords } => {
+                child_depth_mdb(depth)?;
                 if self.dialect.carries_vector() {
-                    child_depth_mdb(depth)?;
                     Ok(vector_pack(*coord, coords))
                 } else {
-                    Ok(Pack::String(v.to_cypher_literal()))
+                    Ok(Pack::List(coords.iter().map(coord_pack).collect()))
                 }
             }
         }
@@ -352,3 +354,12 @@ fn child_depth_mdb(depth: usize) -> Result<usize, MdbPackError> {
 #[cfg(test)]
 #[path = "value_codec_tests.rs"]
 mod tests;
+
+/// One vector coordinate as the list element a 4.4 or 5.4 driver reads: a
+/// float kind's coordinate is a PackStream Float, an integer kind's an Int.
+fn coord_pack(c: relate_model::Coord) -> Pack {
+    match c {
+        relate_model::Coord::F(f) => Pack::Float(f),
+        relate_model::Coord::I(i) => Pack::Int(i),
+    }
+}

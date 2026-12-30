@@ -103,6 +103,22 @@ def path_smoke(driver):
     print("path smoke: Path, Node and Relationship hydrate at depth")
 
 
+def vector_smoke(driver):
+    """A vector property reads back as a list at Bolt 4.4/5.4 (ADR-1084).
+
+    ``db.create.setNodeVectorProperty`` stores a FLOAT16 vector; the driver,
+    which has no Vector type before Bolt 6.0, must get the list of its
+    coordinates (half-precision values), not a string."""
+    records, _, _ = driver.execute_query(
+        "CREATE (n:VecDoc) WITH n "
+        "CALL db.create.setNodeVectorProperty(n, 'embedding', [0.5, 0.25, 0.125]) "
+        "RETURN n.embedding AS e"
+    )
+    got = records[0]["e"]
+    assert isinstance(got, list), f"a vector reads as a list, got {got!r}"
+    assert got == [0.5, 0.25, 0.125], got
+
+
 def plan_smoke(driver):
     """EXPLAIN/PROFILE summary metadata through the official driver
     (ADR-0344/0345, ADR-0357): the plan rides the drained result's
@@ -254,6 +270,7 @@ def main():
     records, _, _ = driver.execute_query("MATCH (n:Txn) RETURN n.name AS name")
     assert records[0]["name"] == "Bob"
     path_smoke(driver)
+    vector_smoke(driver)
     plan_smoke(driver)
     notification_smoke(driver)
     namespace_smoke(driver)

@@ -3,7 +3,7 @@
 //! marker and the big-endian payload the live probe captured; an inbound
 //! vector parameter decodes back to the engine value at every wire element
 //! type; a UUID — a type this dialect cannot carry — is the `0x3F`
-//! structure the probe recorded. 4.4 and 5.4 keep their string forms and
+//! structure the probe recorded. 4.4 and 5.4 send the coordinate list and the UUID string and
 //! neither structure exists there.
 
 use crate::dialect::Dialect;
@@ -199,19 +199,30 @@ fn bolt6_unsupported_type_is_the_0x3f_structure() {
     );
 }
 
-/// 4.4 and 5.4 still send the string forms: the vector literal and the
-/// canonical hyphenated UUID.
+/// 4.4 and 5.4 send a vector as the list of its coordinates (floats for a
+/// float kind, ints for an integer kind) and keep the canonical hyphenated
+/// UUID string.
 #[test]
-fn bolt6_44_and_54_keep_the_string_forms() {
+fn bolt6_44_and_54_send_a_vector_as_a_list_and_a_uuid_as_a_string() {
     let vector = Value::vector(
         VectorCoordKind::Float32,
         VectorCoords::from_f32(vec![1.0f32, 2.0]),
     );
     let uuid = Value::Uuid(0x01a2_9e4f_fd30_78bc_9da1_2d26_c5b8_1a70);
     for dialect in [Dialect::plain_44(), Dialect::at_5_4()] {
-        assert!(
-            matches!(encode_at(&vector, dialect), Pack::String(_)),
-            "a vector result keeps its string encoding at {dialect:?}"
+        assert_eq!(
+            encode_at(&vector, dialect),
+            Pack::List(vec![Pack::Float(1.0), Pack::Float(2.0)]),
+            "a vector result is its coordinate list at {dialect:?}"
+        );
+        let ints = Value::vector(
+            VectorCoordKind::Int8,
+            VectorCoords::from_int(vec![1i64, -2]),
+        );
+        assert_eq!(
+            encode_at(&ints, dialect),
+            Pack::List(vec![Pack::Int(1), Pack::Int(-2)]),
+            "an integer-kind vector is an int list at {dialect:?}"
         );
         assert_eq!(
             encode_at(&uuid, dialect),
