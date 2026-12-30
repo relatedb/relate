@@ -285,15 +285,6 @@ pub(crate) fn rows_logical_bytes(rows: &[Row]) -> u64 {
         .sum()
 }
 
-/// Logical size of materialized `Vec<Value>` result rows (without per-row
-/// column-name map entries), shared by `PROFILE` narration of physical plans
-/// and statistics short-circuits.
-pub(crate) fn values_logical_bytes(rows: &[Vec<Value>]) -> u64 {
-    rows.iter()
-        .flat_map(|row| row.iter())
-        .fold(0u64, |acc, v| acc.saturating_add(v.logical_bytes()))
-}
-
 /// Shared retaining-collection loop: pairs [`RetainedTotal`] with a
 /// [`WorkspaceCharge`] resized from the running total as each item lands,
 /// feeding the caller's target container directly without an intermediate

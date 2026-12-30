@@ -171,8 +171,8 @@ fn profile_counting_queries_use_stats_counter_like_plain_runs() {
         let tree = plan(&profiled);
         let total_hits = common::plan::tree_metric(tree, |n| n.db_hits);
         assert_eq!(
-            total_hits, 0,
-            "{query}: PROFILE should answer from the O(1) stats counter, not scan"
+            total_hits, 1,
+            "{query}: PROFILE should report 1 O(1) count-store hit, not scan"
         );
     }
 
@@ -187,8 +187,8 @@ fn profile_counting_queries_use_stats_counter_like_plain_runs() {
     assert_eq!(in_tx.rows, vec![vec![Value::Int(21)]]);
     let in_tx_reads = common::plan::tree_metric(plan(&in_tx), |n| n.db_hits);
     assert!(
-        in_tx_reads > 0,
-        "open-tx PROFILE must fall back to scanning and report real reads"
+        in_tx_reads > 1,
+        "open-tx PROFILE must fall back to scanning and report real reads (got {in_tx_reads})"
     );
     conn.rollback().unwrap();
 }
