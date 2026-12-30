@@ -78,7 +78,12 @@ pub fn process_rss_bytes() -> Option<u64> {
 /// on CI) whatever it allocates itself, a floor under every ratio built on it.
 #[cfg(target_os = "linux")]
 pub fn process_peak_rss_bytes() -> Option<u64> {
-    process_status(std::process::id()).map(|status| status.peak_rss_bytes)
+    let mut usage = unsafe { std::mem::zeroed::<libc::rusage>() };
+    let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+    if rc != 0 {
+        return None;
+    }
+    Some((usage.ru_maxrss as u64).saturating_mul(1024))
 }
 
 /// Process high-water RSS in bytes, or `None` when no sample is
