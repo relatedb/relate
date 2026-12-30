@@ -163,6 +163,24 @@ impl ProfileTick<'_> {
             }
             None => (Some(held_rows.len() as u64), rows_logical_bytes(held_rows)),
         };
+        self.record_facts(clause, own, rows, memory_bytes, ladder);
+    }
+
+    /// Record a clause whose output is already held as `Vec<Vec<Value>>`
+    /// (physical-plan execution, ADR-0914) without materializing `Row` maps.
+    pub(crate) fn record_values(&self, clause: usize, rows: u64, memory_bytes: u64) {
+        let own = DeltaSnapshot::now(self.graph).since(self.start);
+        self.record_facts(clause, own, Some(rows), memory_bytes, None);
+    }
+
+    fn record_facts(
+        &self,
+        clause: usize,
+        mut own: StageDelta,
+        rows: Option<u64>,
+        memory_bytes: u64,
+        ladder: Option<LadderFacts>,
+    ) {
         own.time_ns = own.time_ns.saturating_sub(self.excluded_ns);
         let peak_working_set_bytes = self
             .working_set_scope
@@ -184,32 +202,6 @@ impl ProfileTick<'_> {
         // record, drained here — the one site that stamps them.
         record.combine = super::take_combine_profile();
         // ADR-0957: the indexes this arm's lookups used, named once here.
-        record.served_by = self.graph.served_index_texts(&crate::served::take());
-        self.site.sink.record_clause(record);
-    }
-
-    /// Record a clause whose output is already held as `Vec<Vec<Value>>`
-    /// (physical-plan execution, ADR-0914) without materializing `Row` maps.
-    pub(crate) fn record_values(self, clause: usize, rows: u64, memory_bytes: u64) {
-        let mut own = DeltaSnapshot::now(self.graph).since(self.start);
-        own.time_ns = own.time_ns.saturating_sub(self.excluded_ns);
-        let peak_working_set_bytes = self
-            .working_set_scope
-            .take()
-            .map_or(0, relate_core::tokens::WorkingSetScope::finish);
-        let mut record = clause_record(
-            &self.site,
-            clause,
-            own,
-            ClauseOutputFacts {
-                rows: Some(rows),
-                memory_bytes,
-                peak_working_set_bytes,
-            },
-            super::take_walk_start(),
-            None,
-        );
-        record.combine = super::take_combine_profile();
         record.served_by = self.graph.served_index_texts(&crate::served::take());
         self.site.sink.record_clause(record);
     }
