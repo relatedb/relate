@@ -20,6 +20,8 @@ mod batch_projection;
 mod column_key_fold;
 #[path = "vortex_store_parity/key_count_aggregates.rs"]
 mod key_count_aggregates;
+#[path = "vortex_store_parity/memory_bound.rs"]
+mod memory_bound;
 #[path = "vortex_store_parity/plan_shape.rs"]
 mod plan_shape;
 #[path = "vortex_store_parity/profile_counters.rs"]

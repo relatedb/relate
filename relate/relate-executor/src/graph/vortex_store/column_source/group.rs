@@ -95,7 +95,7 @@ impl ColumnSource {
         self.note_cache_lock();
         let mut cache = parts.zones.lock().unwrap();
         let before = cache.bytes;
-        cache.insert(cache_key, Arc::clone(&zones), size, self.budget);
+        cache.insert(cache_key, Arc::clone(&zones), size, &parts.budget);
         let after = cache.bytes;
         drop(cache);
         parts.note_retained(after as i64 - before as i64);
@@ -123,7 +123,7 @@ impl ColumnSource {
         self.note_cache_lock();
         let mut cache = parts.group_ids.lock().unwrap();
         let before = cache.bytes;
-        cache.insert(cache_key, Arc::clone(&ids), size, self.budget);
+        cache.insert(cache_key, Arc::clone(&ids), size, &parts.budget);
         let after = cache.bytes;
         drop(cache);
         parts.note_retained(after as i64 - before as i64);
@@ -196,12 +196,17 @@ impl ColumnSource {
             .column_index(key)
             .expect("the part carries the key it reports a kind for");
         let rows = table.groups().get(group).map_or(0, |meta| meta.rows);
-        // The block reader first: the chunk's serialized array decoded once,
-        // its group's rows sliced out — no Vortex scan per column. A chunk
-        // that is not one serialized array (a dictionary's separate leaves)
-        // falls to the group's single-column scan.
-        let (array, first) = match self.block_array(parts, index, part, group)? {
-            Some(array) => (array, table.leaf_offset(index, group).unwrap_or(0)),
+        // The chunk's serialized array decoded once, its group's rows sliced
+        // out — no Vortex scan per column. The decode is transient: the typed
+        // column cached below is the one representation of this group, so the
+        // block reader is never retained beside it. A chunk that is not one
+        // serialized array (a dictionary's separate leaves) falls to the
+        // group's single-column scan.
+        let (array, first) = match table.leaf_array(index, group)? {
+            Some(array) => {
+                self.chunk_decodes.fetch_add(1, AtomicOrdering::Relaxed);
+                (array, table.leaf_offset(index, group).unwrap_or(0))
+            }
             None => (table.group_field(key, group)?, 0),
         };
         self.decoded_groups.fetch_add(1, AtomicOrdering::Relaxed);
@@ -222,10 +227,24 @@ impl ColumnSource {
         self.note_cache_lock();
         let mut cache = parts.cache.lock().unwrap();
         let before = cache.bytes;
-        cache.insert(cache_key, Arc::clone(&column), size, self.budget);
+        cache.insert(cache_key, Arc::clone(&column), size, &parts.budget);
         let after = cache.bytes;
+        let retained = cache.contains(&cache_key);
         drop(cache);
         parts.note_retained(after as i64 - before as i64);
+        // One representation per `(part, group, kid)`: a retained typed column
+        // replaces the group's block reader.
+        if retained {
+            self.note_cache_lock();
+            let freed = parts
+                .leaves
+                .lock()
+                .unwrap()
+                .remove(&(part, index, group), &parts.budget);
+            if freed != 0 {
+                parts.note_retained(-(freed as i64));
+            }
+        }
         Ok(Some(column))
     }
 
@@ -412,7 +431,7 @@ impl ColumnSource {
         self.note_cache_lock();
         let mut cache = parts.labels.lock().unwrap();
         let before = cache.bytes;
-        cache.insert(cache_key, Arc::clone(&column), size, self.budget);
+        cache.insert(cache_key, Arc::clone(&column), size, &parts.budget);
         let after = cache.bytes;
         drop(cache);
         parts.note_retained(after as i64 - before as i64);

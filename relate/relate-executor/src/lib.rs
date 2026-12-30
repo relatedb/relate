@@ -187,7 +187,7 @@ pub use exec::take_grouped_key_column_reads;
 pub use exec::{set_column_fold_enabled, take_column_fold_answers, take_column_fold_key_evals};
 #[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
 #[doc(hidden)]
-pub use graph::with_column_group_rows;
+pub use graph::{set_shared_decode_budget, with_column_group_rows};
 // The row-group store's batched-read answer shape, read by the facade's
 // loader parity seam (ADR-1065).
 #[cfg(feature = "vortex-store")]

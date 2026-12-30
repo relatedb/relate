@@ -119,10 +119,33 @@ pub fn with_column_group_rows<T>(rows: usize, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// The decoded-group cache's byte budget (ADR-1065 point 9): one bounded
-/// cache over every part, so a read never holds a whole column and the
-/// retained bytes are charged. Sized for a handful of decoded groups.
+/// The decoded-group cache's byte budget (ADR-1065 point 9): one shared limit
+/// every decoded cache draws from, so a read never holds a whole column, the
+/// caches' summed resident bytes never pass the limit, and the retained bytes
+/// are charged. Sized for a handful of decoded groups.
 const COLUMN_DECODE_CACHE_BUDGET: u64 = 1 << 23;
+
+/// Whether the decoded caches share one budget — the ADR-1010 off switch.
+/// True in every shipped build; the `test-hooks` setter below flips it to
+/// restore the prior independent-cache behaviour for a differential run.
+#[cfg(feature = "test-hooks")]
+static SHARED_DECODE_BUDGET: AtomicBool = AtomicBool::new(true);
+
+/// Whether the decoded caches share one budget (the default) or each carry the
+/// whole limit (the ADR-1010 off switch).
+#[cfg(feature = "test-hooks")]
+pub(super) fn shared_decode_budget() -> bool {
+    SHARED_DECODE_BUDGET.load(Ordering::Relaxed)
+}
+
+/// Flip the decoded-cache budget mode — the ADR-1010 switch that restores the
+/// prior independent-cache behaviour (each cache bounded by the whole limit)
+/// so a differential run compares the two budget modes' answers.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn set_shared_decode_budget(shared: bool) {
+    SHARED_DECODE_BUDGET.store(shared, Ordering::Relaxed);
+}
 
 /// The store's point-read count since the last take — the `test-hooks` seam
 /// that pins a batch projection to the store's batch path (zero point reads
@@ -332,6 +355,18 @@ impl VortexStore {
     /// The store-side read counters at this instant.
     fn counters(&self) -> VortexStoreCounters {
         self.source.counters()
+    }
+
+    /// The store's retained bytes as `(compressed file chunks, decoded
+    /// caches)` — the memory-bound test's split, so the decoded total is
+    /// compared with the one shared budget.
+    fn structure_split(&self) -> (u64, u64) {
+        self.source.structure_split()
+    }
+
+    /// The one byte limit the decoded caches share (ADR-1065 point 9).
+    fn decode_budget(&self) -> u64 {
+        self.source.decode_budget()
     }
 
     /// The delta overlay's retained bytes: each version's own record plus its
@@ -818,6 +853,22 @@ impl Graph {
     #[doc(hidden)]
     pub fn vortex_parts(&self) -> usize {
         self.vortex.get().map_or(0, |store| store.parts())
+    }
+
+    /// The attached store's retained bytes as `(compressed file chunks,
+    /// decoded caches)`, or `None` when no store is attached — the
+    /// memory-bound measurement's seam, so a store's decoded caches are
+    /// compared with the one shared budget.
+    #[doc(hidden)]
+    pub fn vortex_store_structure_split(&self) -> Option<(u64, u64)> {
+        self.vortex.get().map(|store| store.structure_split())
+    }
+
+    /// The attached store's one shared decode budget, or `None` when no store
+    /// is attached — the memory-bound measurement's seam.
+    #[doc(hidden)]
+    pub fn vortex_store_decode_budget(&self) -> Option<u64> {
+        self.vortex.get().map(|store| store.decode_budget())
     }
 
     /// The attached store's read counters, or `None` when none is attached —

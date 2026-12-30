@@ -34,7 +34,7 @@ use super::ctx::ReadCtx;
 use super::row_group::{GroupZone, RowGroupTable};
 
 mod caches;
-use caches::{Cache, CacheKey, LabelKey, LeafKey, ZoneKey};
+use caches::{Cache, CacheKey, DecodeBudget, LabelKey, LeafKey, ZoneKey};
 
 mod chunk;
 mod column;
@@ -198,6 +198,9 @@ pub(super) struct Parts {
     /// The ascending id lists, one per `(part, group)`: decoded once for the
     /// batched read's per-id binary search.
     group_ids: Mutex<Cache<(usize, usize), Vec<i64>>>,
+    /// The one byte limit every cache above draws from, charged as one
+    /// resident total (ADR-1065 point 9).
+    budget: DecodeBudget,
     /// The retained bytes this snapshot's caches grew or shrank since the
     /// last drain, as one running sum.
     pending_charge: AtomicI64,
@@ -207,8 +210,13 @@ pub(super) struct Parts {
 }
 
 impl Parts {
-    /// A snapshot with empty caches over `tables`.
-    fn of(tables: Vec<Option<Arc<RowGroupTable>>>, charge_dirty: Arc<AtomicBool>) -> Parts {
+    /// A snapshot with empty caches over `tables`, every cache drawing from
+    /// one `limit`-byte budget.
+    fn of(
+        tables: Vec<Option<Arc<RowGroupTable>>>,
+        charge_dirty: Arc<AtomicBool>,
+        limit: u64,
+    ) -> Parts {
         Parts {
             tables,
             cache: Mutex::new(Cache::default()),
@@ -216,6 +224,7 @@ impl Parts {
             zones: Mutex::new(Cache::default()),
             labels: Mutex::new(Cache::default()),
             group_ids: Mutex::new(Cache::default()),
+            budget: DecodeBudget::new(limit),
             pending_charge: AtomicI64::new(0),
             charge_dirty,
         }
@@ -231,19 +240,11 @@ impl Parts {
         }
     }
 
-    /// Every cache's resident bytes: the group columns, the label lists, the
-    /// cold read's block readers, the zone vectors and the group id lists.
+    /// Every cache's resident bytes: the one shared budget's total (the group
+    /// columns, the label lists, the cold read's block readers, the zone
+    /// vectors and the group id lists).
     fn decoded_bytes(&self) -> u64 {
-        let cache = self.cache.lock().unwrap().bytes;
-        let labels = self.labels.lock().unwrap().bytes;
-        let leaves = self.leaves.lock().unwrap().bytes;
-        let zones = self.zones.lock().unwrap().bytes;
-        let group_ids = self.group_ids.lock().unwrap().bytes;
-        cache
-            .saturating_add(labels)
-            .saturating_add(leaves)
-            .saturating_add(zones)
-            .saturating_add(group_ids)
+        self.budget.resident()
     }
 }
 
@@ -266,7 +267,11 @@ impl ColumnSource {
             .collect();
         let charge_dirty = Arc::new(AtomicBool::new(false));
         ColumnSource {
-            parts: RwLock::new(Arc::new(Parts::of(tables, Arc::clone(&charge_dirty)))),
+            parts: RwLock::new(Arc::new(Parts::of(
+                tables,
+                Arc::clone(&charge_dirty),
+                budget,
+            ))),
             budget,
             base_ts,
             pending_charge: AtomicI64::new(0),
@@ -366,7 +371,7 @@ impl ColumnSource {
             .last()
             .and_then(|table| table.as_ref())
             .map_or(0, |table| table.file_bytes());
-        *guard = Arc::new(Parts::of(tables, self.dirty_gate()));
+        *guard = Arc::new(Parts::of(tables, self.dirty_gate(), self.budget));
         drop(guard);
         self.generation.fetch_add(1, AtomicOrdering::Release);
         self.note_retained(added as i64);
@@ -439,8 +444,18 @@ impl ColumnSource {
     }
 
     /// The retained bytes: the parts' compressed chunks and every decoded
-    /// cache.
+    /// cache. The split is [`Self::structure_split`], the accounting the
+    /// memory-bound test reads.
     pub(crate) fn structure_bytes(&self) -> u64 {
+        let (compressed, decoded) = self.structure_split();
+        compressed.saturating_add(decoded)
+    }
+
+    /// The retained bytes as `(compressed file chunks, decoded caches)` — the
+    /// split the memory-bound measurement reads, so a store's decoded caches
+    /// are compared with the one shared budget and its compressed chunks with
+    /// the compact bytes the store freed.
+    pub(crate) fn structure_split(&self) -> (u64, u64) {
         let parts = self.snapshot();
         let compressed: u64 = parts
             .tables
@@ -448,7 +463,13 @@ impl ColumnSource {
             .flatten()
             .map(|table| table.file_bytes())
             .sum();
-        compressed.saturating_add(parts.decoded_bytes())
+        (compressed, parts.decoded_bytes())
+    }
+
+    /// The one byte limit the decoded caches share (ADR-1065 point 9) — the
+    /// bound the memory-bound test asserts the decoded total against.
+    pub(crate) fn decode_budget(&self) -> u64 {
+        self.budget
     }
 
     /// The promoted key names every part carries: the keys this source

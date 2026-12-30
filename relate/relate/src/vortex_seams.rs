@@ -51,4 +51,29 @@ impl Database {
     pub fn global_property_counts(&self, kind: EntityKind) -> GlobalCounts {
         self.inner.graph.property_counts(kind)
     }
+
+    /// The graph's retained structure bytes without the interner — the
+    /// memory-bound test compares a store-on open's structure against a
+    /// store-off open's on the same checkpoint. Doc-hidden like the seam it
+    /// asks.
+    #[doc(hidden)]
+    pub fn retained_structure_bytes(&self) -> u64 {
+        self.inner.graph.retained_structure_bytes()
+    }
+
+    /// The attached store's retained bytes as `(compressed file chunks,
+    /// decoded caches)`, or `None` when no store is attached — the
+    /// memory-bound measurement's split. Doc-hidden like the seam it asks.
+    #[doc(hidden)]
+    pub fn vortex_store_structure_split(&self) -> Option<(u64, u64)> {
+        self.inner.graph.vortex_store_structure_split()
+    }
+
+    /// The attached store's one shared decode budget, or `None` when no store
+    /// is attached — the bound the memory-bound test asserts the decoded total
+    /// against. Doc-hidden like the seam it asks.
+    #[doc(hidden)]
+    pub fn vortex_store_decode_budget(&self) -> Option<u64> {
+        self.inner.graph.vortex_store_decode_budget()
+    }
 }
