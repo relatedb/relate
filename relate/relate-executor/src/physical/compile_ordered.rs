@@ -195,7 +195,9 @@ pub(super) fn compile_ordered_root(
     let Some(lbl) =
         label.filter(|lbl| !node.force_scan && schema_has_range_index(schema, lbl, &key_text))
     else {
-        return Some(fallback);
+        // Without a covering RANGE index, only bounded top-k (`LIMIT`) lowers
+        // to `TopK`; an unbounded unindexed sort stays on the general sort.
+        return limit.is_some().then_some(fallback);
     };
 
     let direction = if order.ascending {
