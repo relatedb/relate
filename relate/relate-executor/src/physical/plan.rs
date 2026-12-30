@@ -197,6 +197,24 @@ impl PhysicalExpr {
     }
 }
 
+/// Range-bound conjuncts on `(var, key_name)` resolved against `$params` at
+/// statement open time to bound an [`PhysicalOp::OrderedIndexScan`] walk.
+#[derive(Debug)]
+pub(crate) struct OrderedWindow {
+    pub(crate) var: relate_names::SmallName,
+    pub(crate) key_name: relate_names::SmallName,
+    pub(crate) conjuncts: Box<[relate_ir::Expr]>,
+}
+
+impl OrderedWindow {
+    fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.var.with_str(str::len)
+            + self.key_name.with_str(str::len)
+            + self.conjuncts.len() * std::mem::size_of::<relate_ir::Expr>()
+    }
+}
+
 /// Composable physical execution operators over fixed integer slot frames.
 #[derive(Debug)]
 pub(crate) enum PhysicalOp {
@@ -230,7 +248,7 @@ pub(crate) enum PhysicalOp {
     },
     /// A declared range index read in key order, one bounded chunk of ids at
     /// a time (ADR-1083). Eligibility is an open-time fact
-    /// ([`PhysicalPlan::open_eligible`]); the walk re-checks it at construction.
+    /// ([`PhysicalPlan::open`]); the walk is constructed once at open time.
     OrderedIndexScan {
         label: Box<str>,
         key: Box<str>,
@@ -238,6 +256,8 @@ pub(crate) enum PhysicalOp {
         out_slot: u16,
         /// This scan's place in the walks [`PhysicalPlan::open`] builds.
         walk: u16,
+        /// Optional range bounds on `(var, key)` resolved at open time.
+        window: Option<Box<OrderedWindow>>,
     },
     /// Arms run in order, each opened only once the previous one is exhausted.
     Concat {
@@ -250,6 +270,25 @@ pub(crate) enum PhysicalOp {
         expr: relate_ir::Expr,
         bindings: Box<[(Box<str>, u16)]>,
     },
+    /// Bounded top-k (or full sort when `limit` is `None`) over a node slot's
+    /// property key in Cypher `ORDER BY` order, ties by ascending `NodeId`
+    /// (ADR-1083 S2). Retains at most `skip + limit` entries charged against
+    /// the statement memory budget (ADR-0395).
+    TopK {
+        input: Box<PhysicalOp>,
+        slot: u16,
+        key: NamedToken<PropKeyId>,
+        ascending: bool,
+        skip: PageBound,
+        limit: Option<PageBound>,
+    },
+    /// Open-time access choice (ADR-1083 §1): tries `preferred` at open time
+    /// borrowing the cached plan (zero cloning); if ineligible, executes
+    /// `fallback` (scan + `TopK`).
+    ChooseAccess {
+        preferred: Box<PhysicalOp>,
+        fallback: Box<PhysicalOp>,
+    },
 }
 
 impl PhysicalOp {
@@ -260,28 +299,63 @@ impl PhysicalOp {
     /// defaults (a cached plan cannot know of a default added after it
     /// compiled) and the walk itself must build (the index's order map is
     /// complete over one key family and no commit has landed since). Each
-    /// walk is built here, before any row flows, so a decline here is the
-    /// interpreter's and a later arm never finds its index gone. `false`
-    /// declines the whole plan.
-    fn open_walks(&self, view: &ExecGraph<'_>, walks: &mut Vec<Option<OrderedPostedWalk>>) -> bool {
+    /// walk is built here, before any row flows. `false` declines this arm.
+    fn open_walks(
+        &self,
+        view: &ExecGraph<'_>,
+        params: &BTreeMap<String, Value>,
+        walks: &mut Vec<Option<OrderedPostedWalk>>,
+        use_fallback: &mut bool,
+    ) -> bool {
         match self {
             Self::OrderedIndexScan {
                 label,
                 key,
                 direction,
                 walk,
+                window,
                 ..
             } => {
                 if view.has_property_defaults() || !view.sees_exact_base_stats() {
                     return false;
                 }
-                let Some(opened) = view.base().ordered_posted_walk_unrecorded(
-                    label,
-                    key,
-                    *direction,
-                    view.snapshot_ts(),
-                    OrderedWalkStart::Open,
-                ) else {
+                let resolved_window = window.as_deref().and_then(|w| {
+                    crate::exec::pushdown::RangeWindow::from_mixed_conjuncts(
+                        &w.var,
+                        &w.key_name,
+                        &w.conjuncts,
+                        params,
+                    )
+                });
+                let opened = match resolved_window {
+                    Some(rw) => view
+                        .base()
+                        .ordered_posted_walk_in_window_unrecorded(
+                            label,
+                            key,
+                            *direction,
+                            view.snapshot_ts(),
+                            &rw.lower,
+                            &rw.upper,
+                        )
+                        .or_else(|| {
+                            view.base().ordered_posted_walk_unrecorded(
+                                label,
+                                key,
+                                *direction,
+                                view.snapshot_ts(),
+                                OrderedWalkStart::Open,
+                            )
+                        }),
+                    None => view.base().ordered_posted_walk_unrecorded(
+                        label,
+                        key,
+                        *direction,
+                        view.snapshot_ts(),
+                        OrderedWalkStart::Open,
+                    ),
+                };
+                let Some(opened) = opened else {
                     return false;
                 };
                 let at = usize::from(*walk);
@@ -291,11 +365,27 @@ impl PhysicalOp {
                 walks[at] = Some(opened);
                 true
             }
+            Self::ChooseAccess {
+                preferred,
+                fallback,
+            } => {
+                if preferred.open_walks(view, params, walks, use_fallback) {
+                    *use_fallback = false;
+                    true
+                } else {
+                    walks.clear();
+                    *use_fallback = true;
+                    fallback.open_walks(view, params, walks, use_fallback)
+                }
+            }
             Self::Filter { input, .. }
             | Self::FilterExpr { input, .. }
             | Self::Project { input, .. }
-            | Self::Limit { input, .. } => input.open_walks(view, walks),
-            Self::Concat { arms } => arms.iter().all(|arm| arm.open_walks(view, walks)),
+            | Self::Limit { input, .. }
+            | Self::TopK { input, .. } => input.open_walks(view, params, walks, use_fallback),
+            Self::Concat { arms } => arms
+                .iter()
+                .all(|arm| arm.open_walks(view, params, walks, use_fallback)),
             Self::ConstantProject { .. } | Self::NodeIndexSeek { .. } | Self::NodeScan { .. } => {
                 true
             }
@@ -328,7 +418,13 @@ impl PhysicalOp {
                         + skip.estimated_bytes()
                         + limit.as_ref().map_or(0, PageBound::estimated_bytes)
                 }
-                Self::OrderedIndexScan { label, key, .. } => label.len() + key.len(),
+                Self::OrderedIndexScan {
+                    label, key, window, ..
+                } => {
+                    label.len()
+                        + key.len()
+                        + window.as_deref().map_or(0, OrderedWindow::estimated_bytes)
+                }
                 Self::Concat { arms } => arms
                     .iter()
                     .map(|arm| arm.estimated_bytes() + std::mem::size_of::<PhysicalOp>())
@@ -342,17 +438,40 @@ impl PhysicalOp {
                             .map(|(b, _)| b.len() + std::mem::size_of::<(Box<str>, u16)>())
                             .sum::<usize>()
                 }
+                Self::TopK {
+                    input,
+                    key,
+                    skip,
+                    limit,
+                    ..
+                } => {
+                    input.estimated_bytes()
+                        + key.0.with_str(str::len)
+                        + skip.estimated_bytes()
+                        + limit.as_ref().map_or(0, PageBound::estimated_bytes)
+                }
+                Self::ChooseAccess {
+                    preferred,
+                    fallback,
+                } => preferred.estimated_bytes() + fallback.estimated_bytes(),
             }
     }
 }
 
-/// The ordered walks a plan opened with it, one per `OrderedIndexScan`: each
-/// is taken once by the arm that reads it.
-pub(crate) struct OpenedWalks(RefCell<Vec<Option<OrderedPostedWalk>>>);
+/// The open-time state for a [`PhysicalPlan`]: opened ordered walks plus the
+/// access-choice verdict (zero plan cloning).
+pub(crate) struct OpenedWalks {
+    walks: RefCell<Vec<Option<OrderedPostedWalk>>>,
+    use_fallback: bool,
+}
 
 impl OpenedWalks {
     pub(crate) fn take(&self, walk: u16) -> Option<OrderedPostedWalk> {
-        self.0.borrow_mut().get_mut(usize::from(walk))?.take()
+        self.walks.borrow_mut().get_mut(usize::from(walk))?.take()
+    }
+
+    pub(crate) fn used_fallback(&self) -> bool {
+        self.use_fallback
     }
 }
 
@@ -372,13 +491,21 @@ pub struct PhysicalPlan {
 }
 
 impl PhysicalPlan {
-    /// Open this cached plan on `view` (ADR-1083). `None` sends the
-    /// statement to the interpreter before any row or column flows.
-    pub(crate) fn open(&self, view: &ExecGraph<'_>) -> Option<OpenedWalks> {
+    /// Open this cached plan on `view` with `params` (ADR-1083). `None` sends
+    /// the statement to the interpreter before any row or column flows.
+    pub(crate) fn open(
+        &self,
+        view: &ExecGraph<'_>,
+        params: &BTreeMap<String, Value>,
+    ) -> Option<OpenedWalks> {
         let mut walks = Vec::new();
+        let mut use_fallback = false;
         self.root
-            .open_walks(view, &mut walks)
-            .then(|| OpenedWalks(RefCell::new(walks)))
+            .open_walks(view, params, &mut walks, &mut use_fallback)
+            .then(|| OpenedWalks {
+                walks: RefCell::new(walks),
+                use_fallback,
+            })
     }
 
     pub fn estimated_bytes(&self) -> usize {

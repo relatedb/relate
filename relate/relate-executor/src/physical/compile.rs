@@ -5,7 +5,7 @@ use relate_ir::{BinaryOp, Clause, Expr, PatternElement};
 use relate_names::{NamedToken, PropKeyId, SmallName};
 use relate_planner::LogicalPlan;
 
-use super::compile_ordered::{ordered_topk_scan, schema_has_range_index, OrderedShape};
+use super::compile_ordered::{compile_ordered_root, schema_has_range_index, OrderedShape};
 use super::plan::{LookupKey, PageBound, PhysicalExpr, PhysicalOp, PhysicalPlan};
 use crate::eval::bytecode::NodeBytecode;
 use crate::eval::ValueScope;
@@ -168,25 +168,26 @@ fn compile_case_b(
     }
 
     if let Some(order_item) = ordered {
-        let label = label_box.as_deref()?;
-        let scan = ordered_topk_scan(
+        let (columns, phys_items) = compile_node_projections(items, node_var)?;
+        let root = compile_ordered_root(
             OrderedShape {
                 node,
-                label,
+                label: label_box.as_deref(),
                 order: order_item,
                 entries,
                 conjuncts: where_conjuncts,
+                phys_items,
+                skip: skip_cnt,
+                limit: limit_cnt,
             },
             schema,
         )?;
-        return finish_node_plan(
-            scan,
-            items,
-            node_var,
-            skip_cnt,
-            limit_cnt,
-            pattern_prop_params,
-        );
+        return Some(PhysicalPlan {
+            columns: columns.into(),
+            root,
+            return_clause: 1,
+            pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+        });
     }
 
     // `USING SCAN` names the label scan: it prunes the index alternative.
@@ -237,15 +238,11 @@ fn compile_case_b(
     )
 }
 
-/// The projection and paging every node-scan shape shares, over its row source.
-fn finish_node_plan(
-    filtered_op: PhysicalOp,
+/// Compile non-aggregate `RETURN` items over a single node slot.
+fn compile_node_projections(
     items: &[relate_ir::Projection],
     node_var: Option<&SmallName>,
-    skip_cnt: PageBound,
-    limit_cnt: Option<PageBound>,
-    pattern_prop_params: Vec<Box<str>>,
-) -> Option<PhysicalPlan> {
+) -> Option<(Vec<String>, Box<[PhysicalExpr]>)> {
     let mut phys_items = Vec::with_capacity(items.len());
     let mut columns = Vec::with_capacity(items.len());
     for (i, it) in items.iter().enumerate() {
@@ -259,10 +256,23 @@ fn finish_node_plan(
         columns.push(name);
         phys_items.push(lower_node_expr(&it.expr, node_var));
     }
+    Some((columns, phys_items.into_boxed_slice()))
+}
+
+/// The projection and paging every node-scan shape shares, over its row source.
+fn finish_node_plan(
+    filtered_op: PhysicalOp,
+    items: &[relate_ir::Projection],
+    node_var: Option<&SmallName>,
+    skip_cnt: PageBound,
+    limit_cnt: Option<PageBound>,
+    pattern_prop_params: Vec<Box<str>>,
+) -> Option<PhysicalPlan> {
+    let (columns, phys_items) = compile_node_projections(items, node_var)?;
 
     let mut root = PhysicalOp::Project {
         input: Box::new(filtered_op),
-        items: phys_items.into_boxed_slice(),
+        items: phys_items,
         slot_count: 1,
     };
 

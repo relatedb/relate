@@ -306,9 +306,9 @@ pub(super) fn parse_property_bound(
 
 /// A validated `[lower, upper]` range window whose closed ends agree on one
 /// single-variant extremum key family (`Int` or `String`).
-pub(super) struct RangeWindow {
-    pub(super) lower: OrderedWalkStart,
-    pub(super) upper: OrderedWalkStart,
+pub(crate) struct RangeWindow {
+    pub(crate) lower: OrderedWalkStart,
+    pub(crate) upper: OrderedWalkStart,
 }
 
 impl RangeWindow {
@@ -350,7 +350,7 @@ impl RangeWindow {
     /// `[Open, Open]`. Returns `None` if `conjuncts` is empty, if any conjunct
     /// references another property or is outside the bound/null-guard
     /// vocabulary, or if lower and upper bounds mix value families.
-    pub(super) fn from_filter_conjuncts(
+    pub(crate) fn from_filter_conjuncts(
         var: &SmallName,
         key: &SmallName,
         conjuncts: &[Expr],
@@ -371,6 +371,35 @@ impl RangeWindow {
         } else {
             Self::from_conjuncts(var, key, &bounds, params)
         }
+    }
+
+    /// Extract every range bound on `(var, key)` from a mixed slice of
+    /// conjuncts (ignoring non-bound residuals), returning `None` if no bound
+    /// matched or if lower and upper bounds mix value families.
+    pub(crate) fn from_mixed_conjuncts(
+        var: &SmallName,
+        key: &SmallName,
+        conjuncts: &[Expr],
+        params: &BTreeMap<String, Value>,
+    ) -> Option<Self> {
+        let mut lower = OrderedWalkStart::Open;
+        let mut upper = OrderedWalkStart::Open;
+        let mut found = false;
+        for conjunct in conjuncts {
+            let Some((side, bound)) = parse_property_bound(conjunct, var, key, params) else {
+                continue;
+            };
+            found = true;
+            match side {
+                BoundSide::Lower => lower = lower.tighter(bound, Extremum::Min)?,
+                BoundSide::Upper => upper = upper.tighter(bound, Extremum::Max)?,
+                BoundSide::Both => {
+                    lower = lower.tighter(bound.clone(), Extremum::Min)?;
+                    upper = upper.tighter(bound, Extremum::Max)?;
+                }
+            }
+        }
+        (found && lower.same_family(&upper)).then_some(RangeWindow { lower, upper })
     }
 }
 
