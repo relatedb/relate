@@ -8,9 +8,30 @@ use super::plan::{PhysicalOp, PhysicalPlan, SlotValue};
 use crate::consumer::{BatchFlow, SinkStep, StreamSink, BATCH_ROWS};
 use crate::ctx::ExecCtx;
 use crate::eval::MembershipIndexGuard;
+use crate::exec::profile_tick::{profile_tick, record_fused_clauses};
 use crate::exec::QueryResult;
 use crate::graph::QueryStats;
+use crate::metrics::{PlanMetricsSink, PlanMetricsSite, StatementMemoRecord};
 use crate::overlay::ExecGraph;
+
+/// Whether the physical root wraps a `MATCH` pipeline (`[MATCH, RETURN]` -> 2
+/// clauses) rather than a bare `ConstantProject` (`[RETURN]` -> 1 clause).
+fn root_has_match_clause(op: &PhysicalOp) -> bool {
+    match op {
+        PhysicalOp::Limit { input, .. } => root_has_match_clause(input),
+        PhysicalOp::ConstantProject { .. } => false,
+        PhysicalOp::Project { .. }
+        | PhysicalOp::NodeIndexSeek { .. }
+        | PhysicalOp::NodeScan { .. }
+        | PhysicalOp::Filter { .. } => true,
+    }
+}
+
+fn values_logical_bytes(rows: &[Vec<Value>]) -> u64 {
+    rows.iter()
+        .flat_map(|row| row.iter())
+        .fold(0u64, |acc, v| acc.saturating_add(v.logical_bytes()))
+}
 
 /// Execute a read-only physical plan over `view`.
 pub(crate) fn execute_physical_read(
@@ -18,6 +39,7 @@ pub(crate) fn execute_physical_read(
     plan: &PhysicalPlan,
     params: &BTreeMap<String, Value>,
     sink: Option<&mut StreamSink<'_>>,
+    plan_metrics: Option<&dyn PlanMetricsSink>,
 ) -> Result<QueryResult> {
     debug_assert!(view.has_no_pending_writes());
     view.check_cancelled()?;
@@ -52,7 +74,7 @@ pub(crate) fn execute_physical_read(
             }
             Ok(BatchFlow::Continue)
         };
-        emit_rows(&plan.root, view, params, &mut on_row)?;
+        emit_rows(&plan.root, view, params, &mut on_row, None)?;
         if !columns_sent {
             sink.columns(&plan.columns)?;
         }
@@ -66,6 +88,13 @@ pub(crate) fn execute_physical_read(
         let result = QueryResult::new(plan.columns.to_vec(), Vec::new(), QueryStats::default());
         crate::exec::finish_statement(result, view, false)
     } else {
+        let site = plan_metrics.map(|sink| PlanMetricsSite {
+            sink,
+            stage: 1,
+            part: 0,
+        });
+        let tick = site.map(|s| profile_tick(view, s));
+        let mut matched_rows = 0u64;
         let mut rows = Vec::new();
         let mut retained = view.retain_bytes(0)?;
         let mut on_row = |row: Vec<Value>| -> Result<BatchFlow> {
@@ -73,7 +102,25 @@ pub(crate) fn execute_physical_read(
             rows.push(row);
             Ok(BatchFlow::Continue)
         };
-        emit_rows(&plan.root, view, params, &mut on_row)?;
+        emit_rows(
+            &plan.root,
+            view,
+            params,
+            &mut on_row,
+            tick.is_some().then_some(&mut matched_rows),
+        )?;
+        if let (Some(tick), Some(site)) = (tick, site) {
+            let out_rows = rows.len() as u64;
+            let mem = values_logical_bytes(&rows);
+            if root_has_match_clause(&plan.root) {
+                tick.record_values(0, matched_rows, 0);
+                record_fused_clauses(site, 1, 1, Some(out_rows), mem);
+            } else {
+                tick.record_values(0, out_rows, mem);
+            }
+            site.sink
+                .record_statement_memos(StatementMemoRecord::default());
+        }
         let result = QueryResult::new(plan.columns.to_vec(), rows, QueryStats::default());
         crate::exec::finish_statement(result, view, false)
     }
@@ -84,6 +131,7 @@ fn emit_rows(
     view: &ExecGraph<'_>,
     params: &BTreeMap<String, Value>,
     on_row: &mut dyn FnMut(Vec<Value>) -> Result<BatchFlow>,
+    mut matched_rows: Option<&mut u64>,
 ) -> Result<BatchFlow> {
     match op {
         PhysicalOp::ConstantProject { items } => {
@@ -101,6 +149,9 @@ fn emit_rows(
             const STACK_SLOTS: usize = 8;
             let count = *slot_count as usize;
             let mut on_slot = |f: &[SlotValue]| -> Result<BatchFlow> {
+                if let Some(counter) = matched_rows.as_deref_mut() {
+                    *counter = counter.saturating_add(1);
+                }
                 let mut row = Vec::with_capacity(items.len());
                 for item in items.iter() {
                     row.push(item.eval(view, params, f)?);
@@ -133,7 +184,7 @@ fn emit_rows(
                 }
                 Ok(flow)
             };
-            emit_rows(input, view, params, &mut on_inner)
+            emit_rows(input, view, params, &mut on_inner, matched_rows)
         }
         _ => Err(Error::internal(
             "physical execution expects root operator producing rows",
@@ -163,12 +214,14 @@ fn emit_slots(
                 return Ok(BatchFlow::Continue);
             }
             debug_assert!(view.has_no_pending_writes());
-            let node_ids = view.base().lookup_single_prop_at(
-                label.as_ref(),
-                key.as_ref(),
-                &val,
-                view.snapshot_ts(),
-            );
+            let node_ids = crate::ctx::phase_seek(|| {
+                Ok(view.base().lookup_single_prop_at(
+                    label.as_ref(),
+                    key.as_ref(),
+                    &val,
+                    view.snapshot_ts(),
+                ))
+            })?;
             for id in node_ids {
                 view.cancel_tick()?;
                 frame[*out_slot as usize] = SlotValue::Node(id);
@@ -213,14 +266,17 @@ fn scan_nodes(
     use std::ops::ControlFlow;
     let mut flow = BatchFlow::Continue;
     let mut emit_chunk = |chunk: &[relate_core::NodeId]| -> Result<ControlFlow<()>> {
-        crate::ctx::count_node_reads(chunk.len() as u64);
+        let mut touched = 0u64;
         for &id in chunk {
+            touched += 1;
             frame[out_slot as usize] = SlotValue::Node(id);
             if matches!(on_slot(frame)?, BatchFlow::Stop) {
+                crate::ctx::count_node_reads(touched);
                 flow = BatchFlow::Stop;
                 return Ok(ControlFlow::Break(()));
             }
         }
+        crate::ctx::count_node_reads(touched);
         Ok(ControlFlow::Continue(()))
     };
     match label {

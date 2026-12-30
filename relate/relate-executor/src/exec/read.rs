@@ -62,15 +62,15 @@ fn execute_read_inner(
         .with_cancel(admission.cancel)
         .with_ontology_document(admission.ontology_document)
         .with_tx_registry(admission.request.tx_registry);
-    if admission.request.plan_metrics.is_none() {
-        if let Some(phys) = admission.request.physical {
-            return crate::physical::execute_physical_read(
-                &view,
-                phys,
-                admission.request.params,
-                sink,
-            );
-        }
+    if let Some(phys) = admission.request.physical {
+        let stream = sink.filter(|_| admission.request.plan_metrics.is_none());
+        return crate::physical::execute_physical_read(
+            &view,
+            phys,
+            admission.request.params,
+            stream,
+            admission.request.plan_metrics,
+        );
     }
     // A read view carries no scratch, so the resets are vacuous and this
     // prelude is the declared-name seeding — the same one every write entry

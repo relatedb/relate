@@ -32,7 +32,7 @@ use super::{DeltaSnapshot, StageDelta};
 /// unrepresentable. Each metric is the delta the clause's arm moved its
 /// counter, so the facts ride the executor's existing counters with no
 /// second counting mechanism.
-pub(super) struct ProfileTick<'a> {
+pub(crate) struct ProfileTick<'a> {
     /// The statement's PROFILE site, held whole — the sink↔position
     /// pairing stays the site type's invariant, never re-spelled as
     /// parallel flat fields here.
@@ -94,7 +94,7 @@ impl Drop for ProfileTick<'_> {
     }
 }
 
-pub(super) fn profile_tick<'a>(
+pub(crate) fn profile_tick<'a>(
     graph: &'a ExecGraph<'a>,
     site: PlanMetricsSite<'a>,
 ) -> ProfileTick<'a> {
@@ -187,6 +187,32 @@ impl ProfileTick<'_> {
         record.served_by = self.graph.served_index_texts(&crate::served::take());
         self.site.sink.record_clause(record);
     }
+
+    /// Record a clause whose output is already held as `Vec<Vec<Value>>`
+    /// (physical-plan execution, ADR-0914) without materializing `Row` maps.
+    pub(crate) fn record_values(self, clause: usize, rows: u64, memory_bytes: u64) {
+        let mut own = DeltaSnapshot::now(self.graph).since(self.start);
+        own.time_ns = own.time_ns.saturating_sub(self.excluded_ns);
+        let peak_working_set_bytes = self
+            .working_set_scope
+            .take()
+            .map_or(0, relate_core::tokens::WorkingSetScope::finish);
+        let mut record = clause_record(
+            &self.site,
+            clause,
+            own,
+            ClauseOutputFacts {
+                rows: Some(rows),
+                memory_bytes,
+                peak_working_set_bytes,
+            },
+            super::take_walk_start(),
+            None,
+        );
+        record.combine = super::take_combine_profile();
+        record.served_by = self.graph.served_index_texts(&crate::served::take());
+        self.site.sink.record_clause(record);
+    }
 }
 
 /// Record zero-work PROFILE entries for clauses `first..=last` that were
@@ -198,7 +224,7 @@ impl ProfileTick<'_> {
 /// terminal clause `last` carries `terminal_memory_bytes` so retained output
 /// memory is attributed once to the operator whose output enters the rest of
 /// the pipeline.
-pub(super) fn record_fused_clauses(
+pub(crate) fn record_fused_clauses(
     site: PlanMetricsSite<'_>,
     first: usize,
     last: usize,
