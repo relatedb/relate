@@ -742,14 +742,21 @@ fn non_null_guard_and_not_is_null_elide_concat_and_null_arm() {
 
 #[test]
 fn bounded_ordered_window_starts_at_bound_and_stops_at_far_bound() {
-    let g = items_graph(10);
+    let g = Graph::default();
+    exec_autocommit(&g, "CREATE RANGE INDEX item_k FOR (n:Item) ON (n.k)").unwrap();
+    exec_autocommit(&g, "UNWIND range(1, 100) AS i CREATE (:Item {k: i, v: i})").unwrap();
+    exec_autocommit(&g, "UNWIND range(1, 10) AS i CREATE (:Item {v: 200 + i})").unwrap();
     let pin = g.pin_now().unwrap();
+
     let q_lit = "MATCH (n:Item) WHERE n.k >= 40 AND n.k <= 45 RETURN n.k ORDER BY n.k LIMIT 20";
     let (on, recs) = run_at(&g, pin.ts(), q_lit, &no_params(), true);
     let (off, _) = run_at(&g, pin.ts(), q_lit, &no_params(), false);
-    assert_eq!(on.unwrap().rows, off.unwrap().rows);
+    let on_rows = on.unwrap().rows;
+    assert_eq!(on_rows.len(), 6);
+    assert_eq!(on_rows, off.unwrap().rows);
     assert_eq!(recs[0].served_by, vec![":Item(k)".to_string()]);
-    // Only keys 40..=45 (6 nodes) should be read, not all 50+ items.
+    // Only keys 40..=45 (6 nodes) should be read; ignoring the window would
+    // scan from key 1 (>= 45 reads).
     assert!(
         recs[0].reads.node_reads <= 12,
         "bounded window must stop at far bound, got {} reads",
@@ -763,13 +770,47 @@ fn bounded_ordered_window_starts_at_bound_and_stops_at_far_bound() {
     params.insert("hi".into(), Value::Int(45));
     let (on_p, recs_p) = run_at(&g, pin.ts(), q_param, &params, true);
     let (off_p, _) = run_at(&g, pin.ts(), q_param, &params, false);
-    assert_eq!(on_p.unwrap().rows, off_p.unwrap().rows);
+    let on_p_rows = on_p.unwrap().rows;
+    assert_eq!(on_p_rows.len(), 6);
+    assert_eq!(on_p_rows, off_p.unwrap().rows);
     assert_eq!(recs_p[0].served_by, vec![":Item(k)".to_string()]);
+    // Ignoring the window in DESC order would scan from key 100 (>= 60 reads).
     assert!(
         recs_p[0].reads.node_reads <= 12,
         "param bounded DESC window must stop at far bound, got {} reads",
         recs_p[0].reads.node_reads
     );
+}
+
+#[test]
+fn topk_exercises_bounded_eviction_and_unbounded_fallback() {
+    let g = Graph::default();
+    exec_autocommit(&g, "CREATE RANGE INDEX tag_k FOR (n:Tag) ON (n.k)").unwrap();
+    // Insert keys out of order with varying string sizes so bounded TopK
+    // triggers both heap eviction and positive byte-delta charging.
+    exec_autocommit(
+        &g,
+        "UNWIND range(1, 30) AS i CREATE (:Tag {k: CASE WHEN i % 2 = 0 THEN 'a' + toString(31 - i) + 'xxxxxxxxxxxx' ELSE 'z' + toString(i) END, v: i})",
+    )
+    .unwrap();
+    for q in [
+        "MATCH (n:Tag) USING SCAN n:Tag RETURN n.k, n.v ORDER BY n.k ASC LIMIT 3",
+        "MATCH (n:Tag) USING SCAN n:Tag RETURN n.k, n.v ORDER BY n.k DESC SKIP 1 LIMIT 3",
+    ] {
+        run_both(&g, q, &no_params());
+    }
+    // Unindexed unbounded ORDER BY stays on the general sort (declines).
+    assert!(compile(&g, "MATCH (n:Tag) USING SCAN n:Tag RETURN n.k ORDER BY n.k").is_none());
+
+    // Mixed-type indexed column without LIMIT opens the unbounded TopK fallback.
+    exec_autocommit(&g, "CREATE (:Tag {k: 1, v: 99})").unwrap();
+    let q_unbounded = "MATCH (n:Tag) RETURN n.k, n.v ORDER BY n.k DESC";
+    let plan = compile(&g, q_unbounded).expect("indexed unbounded ORDER BY lowers");
+    let pin = g.pin_now().unwrap();
+    let view = crate::overlay::ExecGraph::read_at(&g, pin.ts());
+    let opened = plan.open(&view, &no_params()).expect("opens fallback");
+    assert!(opened.used_fallback());
+    run_both(&g, q_unbounded, &no_params());
 }
 
 #[test]
