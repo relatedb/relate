@@ -9,8 +9,7 @@
 use relate_ir::{AggregateKind, Expr, NodePattern, OrderItem, Projection};
 use relate_names::{NamedToken, PropKeyId, SmallName, Token};
 
-use super::compile::parse_page_bounds;
-use super::compile_ordered::{schema_has_range_index, NodeResidual};
+use super::compile::{parse_page_bounds, schema_has_range_index, CompiledResiduals};
 use super::plan::{
     GroupOrderCol, OrderedWindow, PhysicalAgg, PhysicalExpr, PhysicalOp, PhysicalPlan,
 };
@@ -180,14 +179,14 @@ pub(super) fn compile_agg_plan(
     // 1. Single `min(id(n))` or `max(id(n))`: ID-ordered NodeScan -> SlotLimit(1) -> Aggregate.
     if order.is_empty() && skip.is_none() && limit.is_none() {
         if let Some(dir) = id_extremum(items, node_var) {
-            let residual = NodeResidual::compile(node_var, entries, &conjuncts)?;
+            let residual = CompiledResiduals::compile(node_var, &entries, &conjuncts, true)?;
             let agg = match dir {
                 Extremum::Min => PhysicalAgg::Min(PhysicalExpr::NodeId(0)),
                 Extremum::Max => PhysicalAgg::Max(PhysicalExpr::NodeId(0)),
             };
             let root = PhysicalOp::Aggregate {
                 input: Box::new(PhysicalOp::SlotLimit {
-                    input: Box::new(residual.wrap(PhysicalOp::NodeScan {
+                    input: Box::new(residual.apply(PhysicalOp::NodeScan {
                         label: label_box,
                         direction: dir,
                         out_slot: 0,
@@ -286,9 +285,9 @@ pub(super) fn compile_agg_plan(
         .map(|&f| agg_for_fold(f, key_token.clone()))
         .collect();
     let entries_empty = entries.is_empty();
-    let residual = NodeResidual::compile(node_var, entries, &conjuncts)?;
+    let residual = CompiledResiduals::compile(node_var, &entries, &conjuncts, true)?;
     let fallback = PhysicalOp::Aggregate {
-        input: Box::new(residual.wrap(PhysicalOp::NodeScan {
+        input: Box::new(residual.apply(PhysicalOp::NodeScan {
             label: label_box,
             direction: Extremum::Min,
             out_slot: 0,
@@ -312,7 +311,7 @@ pub(super) fn compile_agg_plan(
             });
             let preferred = PhysicalOp::Aggregate {
                 input: Box::new(PhysicalOp::SlotLimit {
-                    input: Box::new(residual.wrap(PhysicalOp::OrderedIndexScan {
+                    input: Box::new(residual.apply(PhysicalOp::OrderedIndexScan {
                         label: lbl.into(),
                         key: key_text.into_boxed_str(),
                         direction: dir,
