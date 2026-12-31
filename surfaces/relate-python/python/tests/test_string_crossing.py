@@ -30,7 +30,7 @@ def test_lone_surrogate_statement_text_is_refused(db, bad):
 
 @pytest.mark.parametrize("bad", LONE_SURROGATES)
 def test_lone_surrogate_connect_path_and_namespace_are_refused(db, bad):
-    with pytest.raises(ValueError):
+    with pytest.raises(relate.OperationalError):
         relate.connect(bad)
     with pytest.raises(UnicodeEncodeError):
         relate.connect(":memory:", namespace=bad)
