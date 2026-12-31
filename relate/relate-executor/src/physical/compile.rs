@@ -1,12 +1,12 @@
 //! Physical plan compilation from LogicalPlan AST (ADR-0914).
 
 use relate_core::Value;
-use relate_ir::{BinaryOp, Clause, Expr, PatternElement};
+use relate_ir::{cannot_fail_over_node, BinaryOp, Clause, Expr, PatternElement};
 use relate_names::{NamedToken, PropKeyId, SmallName};
 use relate_planner::LogicalPlan;
 
 use super::compile_ordered::{compile_ordered_root, OrderedShape};
-use super::plan::{LookupKey, PageBound, PhysicalExpr, PhysicalOp, PhysicalPlan};
+use super::plan::{LookupKey, OpenGuard, PageBound, PhysicalExpr, PhysicalOp, PhysicalPlan};
 use crate::eval::bytecode::NodeBytecode;
 use crate::eval::ValueScope;
 use crate::graph::{Graph, SchemaSnapshot};
@@ -96,6 +96,7 @@ fn compile_case_a(ret: &Clause) -> Option<PhysicalPlan> {
         root,
         return_clause: 0,
         pattern_prop_params: Box::new([]),
+        open_guard: None,
     })
 }
 
@@ -185,6 +186,17 @@ fn compile_case_b(
         parse_page_bounds(skip.as_ref(), limit.as_ref(), ordered.is_some())?;
 
     if let Some(order_item) = ordered {
+        // The interpreter's ordered rung stops reading once the page is full
+        // and so requires that no item can raise on a row it skips
+        // (`property_basis_of`); a statement with an item that can raise
+        // runs on the interpreter, which projects every row. The same holds
+        // for the index-served and the `TopK` shapes: a page-only projection
+        // would hide an error the interpreter raises.
+        let var = node_var?;
+        if !items.iter().all(|it| cannot_fail_over_node(&it.expr, var)) {
+            return None;
+        }
+        let open_guard = OpenGuard::for_conjuncts(var, &where_conjuncts);
         let (columns, phys_items) = compile_node_projections(items, node_var)?;
         let root = compile_ordered_root(
             OrderedShape {
@@ -204,6 +216,7 @@ fn compile_case_b(
             root,
             return_clause: 1,
             pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+            open_guard,
         });
     }
 
@@ -239,6 +252,7 @@ fn compile_case_b(
                 },
                 return_clause: 1,
                 pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+                open_guard: None,
             });
         }
     }
@@ -283,6 +297,7 @@ fn compile_case_b(
         skip_cnt,
         limit_cnt,
         pattern_prop_params,
+        None,
     )
 }
 
@@ -437,6 +452,7 @@ fn finish_node_plan(
     skip_cnt: PageBound,
     limit_cnt: Option<PageBound>,
     pattern_prop_params: Vec<Box<str>>,
+    open_guard: Option<OpenGuard>,
 ) -> Option<PhysicalPlan> {
     let (columns, phys_items) = compile_node_projections(items, node_var)?;
     let root = project_and_page(filtered_op, phys_items, skip_cnt, limit_cnt);
@@ -446,6 +462,7 @@ fn finish_node_plan(
         root,
         return_clause: 1,
         pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+        open_guard,
     })
 }
 

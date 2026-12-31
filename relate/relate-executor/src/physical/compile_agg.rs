@@ -11,7 +11,7 @@ use relate_names::{NamedToken, PropKeyId, SmallName, Token};
 
 use super::compile::{parse_page_bounds, schema_has_range_index, CompiledResiduals};
 use super::plan::{
-    GroupOrderCol, OrderedWindow, PhysicalAgg, PhysicalExpr, PhysicalOp, PhysicalPlan,
+    GroupOrderCol, OpenGuard, OrderedWindow, PhysicalAgg, PhysicalExpr, PhysicalOp, PhysicalPlan,
 };
 use crate::exec::shortcut_common::is_node_count;
 use crate::graph::{Extremum, PropFold, SchemaSnapshot};
@@ -173,6 +173,10 @@ pub(super) fn compile_agg_plan(
         pattern_prop_params,
     } = shape;
     let node_var = node.variable.as_ref()?;
+    // The single-row shapes (`SlotLimit(1)`) stop at the first qualifying row
+    // and the others read through an index window: a residual that can raise
+    // on a row never read must run on the interpreter, as for ordered top-k.
+    let open_guard = OpenGuard::for_conjuncts(node_var, &conjuncts);
     let columns = unique_columns(items)?;
     let label_box: Option<Box<str>> = label.map(Box::from);
 
@@ -201,6 +205,7 @@ pub(super) fn compile_agg_plan(
                 root,
                 return_clause: 1,
                 pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+                open_guard,
             });
         }
     }
@@ -254,6 +259,7 @@ pub(super) fn compile_agg_plan(
                     root,
                     return_clause: 1,
                     pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+                    open_guard,
                 });
             }
         }
@@ -332,6 +338,7 @@ pub(super) fn compile_agg_plan(
                 },
                 return_clause: 1,
                 pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+                open_guard,
             });
         }
     }
@@ -366,6 +373,7 @@ pub(super) fn compile_agg_plan(
                 },
                 return_clause: 1,
                 pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+                open_guard,
             });
         }
     }
