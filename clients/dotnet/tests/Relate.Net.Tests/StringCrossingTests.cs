@@ -26,7 +26,7 @@ public sealed class StringCrossingTests
         {
             using var t = new TestDb();
             var query = Assert.Throws<ArgumentException>(() => t.Connection.Query("RETURN '" + bad + "' AS s"));
-            Assert.Equal("cypher", query.ParamName);
+            Assert.Equal("wrong", query.ParamName);
             var classify = Assert.Throws<ArgumentException>(() => t.Connection.Classify("RETURN '" + bad + "' AS s"));
             Assert.Equal("cypher", classify.ParamName);
             Assert.Equal(1L, t.Connection.Query("RETURN 1 AS n")[0]["n"]);
