@@ -2,6 +2,7 @@
 
 mod compile;
 mod compile_agg;
+mod compile_distinct;
 mod compile_in;
 mod compile_ordered;
 mod exec;
@@ -13,6 +14,8 @@ mod test_support;
 mod tests;
 #[cfg(test)]
 mod tests_agg;
+#[cfg(test)]
+mod tests_distinct;
 #[cfg(test)]
 mod tests_multiseek;
 #[cfg(test)]

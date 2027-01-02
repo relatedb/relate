@@ -19,6 +19,7 @@ use crate::overlay::{ExecGraph, RetainedTotal};
 
 enum AggState {
     Count(u64),
+    CountDistinct(crate::distinct_set::DistinctSet),
     Min(Option<Value>),
     Max(Option<Value>),
 }
@@ -27,6 +28,9 @@ impl AggState {
     fn from_agg(agg: &PhysicalAgg) -> Self {
         match agg {
             PhysicalAgg::Count(_) => Self::Count(0),
+            PhysicalAgg::CountDistinct(_) => {
+                Self::CountDistinct(crate::distinct_set::DistinctSet::default())
+            }
             PhysicalAgg::Min(_) => Self::Min(None),
             PhysicalAgg::Max(_) => Self::Max(None),
         }
@@ -43,6 +47,12 @@ impl AggState {
             (Self::Count(n), PhysicalAgg::Count(expr)) => {
                 if !matches!(expr.eval(view, params, frame)?, Value::Null) {
                     *n = n.saturating_add(1);
+                }
+            }
+            (Self::CountDistinct(seen), PhysicalAgg::CountDistinct(expr)) => {
+                let val = expr.eval(view, params, frame)?;
+                if !matches!(val, Value::Null) {
+                    seen.insert_value(&val)?;
                 }
             }
             (Self::Min(slot), PhysicalAgg::Min(expr)) => {
@@ -77,6 +87,7 @@ impl AggState {
     fn finish(self) -> Value {
         match self {
             Self::Count(n) => count_value(n),
+            Self::CountDistinct(seen) => count_value(seen.len() as u64),
             Self::Min(v) | Self::Max(v) => v.unwrap_or(Value::Null),
         }
     }

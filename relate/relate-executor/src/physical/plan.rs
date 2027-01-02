@@ -287,10 +287,11 @@ impl LookupList {
     }
 }
 
-/// An ungrouped physical aggregate item (ADR-0499 O(1) memory, ADR-1083 S6).
+/// An ungrouped physical aggregate item (ADR-0499 O(1) memory, ADR-1083 S5/S6).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PhysicalAgg {
     Count(PhysicalExpr),
+    CountDistinct(PhysicalExpr),
     Min(PhysicalExpr),
     Max(PhysicalExpr),
 }
@@ -299,7 +300,9 @@ impl PhysicalAgg {
     pub(crate) fn estimated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + match self {
-                Self::Count(e) | Self::Min(e) | Self::Max(e) => e.estimated_bytes(),
+                Self::Count(e) | Self::CountDistinct(e) | Self::Min(e) | Self::Max(e) => {
+                    e.estimated_bytes()
+                }
             }
     }
 }
@@ -419,7 +422,9 @@ pub(crate) enum PhysicalOp {
         direction: crate::graph::Extremum,
         out_slot: u16,
     },
-    /// Stops its slot-producing input after `limit` emitted frames.
+    /// Stops its own slot-producing input after `limit` emitted frames,
+    /// returning `BatchFlow::Continue` to an enclosing parent (such as
+    /// `Concat`) unless the parent consumer itself returned `BatchFlow::Stop`.
     SlotLimit {
         input: Box<PhysicalOp>,
         limit: usize,
@@ -451,6 +456,27 @@ pub(crate) enum PhysicalOp {
         walk: u16,
         /// Optional range bounds on `(var, key)` resolved at open time.
         window: Option<Box<OrderedWindow>>,
+    },
+    /// One live representative node per distinct key of a declared RANGE index
+    /// in key order, streamed one key at a time (ADR-1083 S5). Shares the
+    /// committed-state open-time eligibility gate with [`Self::OrderedIndexScan`].
+    DistinctKeyScan {
+        label: Box<str>,
+        key: Box<str>,
+        direction: crate::graph::Extremum,
+        out_slot: u16,
+        /// This scan's place in the walks [`PhysicalPlan::open`] builds.
+        walk: u16,
+        /// Optional range bounds on `(var, key)` resolved at open time.
+        window: Option<Box<OrderedWindow>>,
+    },
+    /// Streaming deduplication over a node slot's property key using
+    /// [`crate::distinct_set::DistinctSet`] (workspace-charged, ADR-0507).
+    /// Composes under [`Self::TopK`] as the scan fallback for `DistinctKeyScan`.
+    Distinct {
+        input: Box<PhysicalOp>,
+        slot: u16,
+        key: NamedToken<PropKeyId>,
     },
     /// Arms run in order, each opened only once the previous one is exhausted.
     Concat {
@@ -579,6 +605,14 @@ impl PhysicalOp {
                 walk,
                 window,
                 ..
+            }
+            | Self::DistinctKeyScan {
+                label,
+                key,
+                direction,
+                walk,
+                window,
+                ..
             } => {
                 let Some(opened) =
                     open_ordered_scan(view, params, label, key, *direction, window.as_deref())
@@ -626,6 +660,7 @@ impl PhysicalOp {
             | Self::Project { input, .. }
             | Self::Limit { input, .. }
             | Self::SlotLimit { input, .. }
+            | Self::Distinct { input, .. }
             | Self::TopK { input, .. }
             | Self::Aggregate { input, .. }
             | Self::GroupCount { input, .. } => input.open_arm(view, params, walks),
@@ -738,10 +773,16 @@ impl PhysicalOp {
                 }
                 Self::OrderedIndexScan {
                     label, key, window, ..
+                }
+                | Self::DistinctKeyScan {
+                    label, key, window, ..
                 } => {
                     label.len()
                         + key.len()
                         + window.as_deref().map_or(0, OrderedWindow::estimated_bytes)
+                }
+                Self::Distinct { input, key, .. } => {
+                    input.estimated_bytes() + key.0.with_str(str::len)
                 }
                 Self::Concat { arms } => arms
                     .iter()

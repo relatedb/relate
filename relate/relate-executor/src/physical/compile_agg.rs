@@ -7,9 +7,9 @@
 //!   → `ChooseAccess { preferred: IndexGroupCount, fallback: GroupCount(NodeScan) }`.
 
 use relate_ir::{AggregateKind, Expr, NodePattern, OrderItem, Projection};
-use relate_names::{NamedToken, PropKeyId, SmallName, Token};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 
-use super::compile::{parse_page_bounds, schema_has_range_index, CompiledResiduals};
+use super::compile::{parse_page_bounds, resolved_prop, schema_has_range_index, CompiledResiduals};
 use super::plan::{
     GroupOrderCol, OpenGuard, OrderedWindow, PhysicalAgg, PhysicalExpr, PhysicalOp, PhysicalPlan,
 };
@@ -42,23 +42,6 @@ fn unique_columns(items: &[Projection]) -> Option<Vec<String>> {
         cols.push(name);
     }
     Some(cols)
-}
-
-/// Recognize `var.key` with a resolved `Token::Id(_)` key token.
-fn resolved_prop(expr: &Expr, var: &SmallName) -> Option<NamedToken<PropKeyId>> {
-    let Expr::Property {
-        expr: inner,
-        key,
-        key_id,
-    } = expr
-    else {
-        return None;
-    };
-    if matches!(inner.as_ref(), Expr::Variable(v) if v == var) && matches!(key_id, Token::Id(_)) {
-        Some((key.clone(), *key_id))
-    } else {
-        None
-    }
 }
 
 /// Recognize `id(var)` (non-distinct).
@@ -200,6 +183,21 @@ pub(super) fn compile_agg_plan(
                 aggs: Box::new([agg]),
                 slot_count: 1,
             };
+            return Some(PhysicalPlan {
+                columns: columns.into(),
+                root,
+                return_clause: 1,
+                pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+                open_guard,
+            });
+        }
+    }
+
+    // 1b. Single `count(DISTINCT n.k)` over a declared RANGE index (ADR-1083 S5).
+    if order.is_empty() && skip.is_none() && limit.is_none() {
+        if let Some(root) = super::compile_distinct::compile_distinct_count_root(
+            node, label, &entries, &conjuncts, items, schema,
+        ) {
             return Some(PhysicalPlan {
                 columns: columns.into(),
                 root,

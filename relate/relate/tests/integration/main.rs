@@ -281,6 +281,7 @@ mod pattern_prop_policy;
 mod percentile_argument_empty_input;
 mod physical_plan;
 mod physical_plan_agg;
+mod physical_plan_distinct;
 mod physical_plan_multiseek;
 mod physical_plan_ordered;
 mod pipelined_write_batch;
