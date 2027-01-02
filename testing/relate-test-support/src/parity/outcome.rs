@@ -180,11 +180,20 @@ pub enum Surface {
     CAbi,
     Http,
     Mcp,
+    /// The Bolt wire (ADR-0057), read through a decoding client; its value
+    /// encoding is reduced by `bolt::val_from_pack`.
+    Bolt,
 }
 
 impl Surface {
     /// Every surface the gate covers, in declaration order.
-    pub const ALL: [Surface; 4] = [Surface::RustApi, Surface::CAbi, Surface::Http, Surface::Mcp];
+    pub const ALL: [Surface; 5] = [
+        Surface::RustApi,
+        Surface::CAbi,
+        Surface::Http,
+        Surface::Mcp,
+        Surface::Bolt,
+    ];
 
     /// The inverse of [`Surface::name`], for the scenario file's deferral keys.
     pub fn from_name(name: &str) -> Option<Surface> {
@@ -197,6 +206,7 @@ impl Surface {
             Surface::CAbi => "c-abi",
             Surface::Http => "http",
             Surface::Mcp => "mcp",
+            Surface::Bolt => "bolt",
         }
     }
 }
@@ -221,6 +231,9 @@ pub enum Field {
     Notifications,
     GqlStatus,
     Neo4jCode,
+    /// The text of an engine error (the string-hardening cases pin a status
+    /// the message carries, e.g. `42I11`).
+    Message,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

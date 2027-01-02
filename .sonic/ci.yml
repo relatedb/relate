@@ -311,7 +311,7 @@ stages:
           # The parity kit's self-tests (ADR-1054, ADR-1056) sit behind the
           # `parity` feature no dependent enables as a normal build; the
           # surface runners run in their own crates' shards.
-          bash scripts/stage-timing.sh "$rec" parity-kit-nextest cargo nextest run -p relate-test-support --features parity
+          bash scripts/stage-timing.sh "$rec" parity-kit-nextest cargo nextest run -p relate-test-support --features parity,bolt
         fi
 
   feature-bundles:
@@ -492,7 +492,7 @@ stages:
             # The boltkit .bolt script replay harness runs with the e2e
             # suites (ADR-0304); it is the branch's ci.yml e2e-leg addition
             # carried into the Sonic stage after the rebase onto main.
-            cargo nextest run -p relate-bolt --test e2e_auth --test e2e_browser_sidebar --test e2e_websocket --test bolt_compat
+            cargo nextest run -p relate-bolt --test e2e_auth --test e2e_browser_sidebar --test e2e_websocket --test bolt_compat --test parity_bolt
             ;;
           smoke)
             # The whole smoke-leg sequence — serve spawns, port-poll

@@ -87,7 +87,7 @@ pub const KNOWN_DIVERGENCES: &[Known] = &[
     },
 ];
 
-fn missing(d: &Divergence) -> Option<Missing> {
+pub(super) fn missing(d: &Divergence) -> Option<Missing> {
     if d.field == Field::Notifications {
         return Some(Missing::Notifications);
     }
@@ -104,6 +104,7 @@ fn missing(d: &Divergence) -> Option<Missing> {
         | Field::RowCount
         | Field::Cell { .. }
         | Field::Counter(_)
+        | Field::Message
         | Field::Notifications => None,
     }
 }
@@ -115,19 +116,33 @@ pub fn judge(surface: Surface, divergences: &[Divergence]) -> Result<(), String>
     judge_with(KNOWN_DIVERGENCES, surface, divergences)
 }
 
+/// Whether `k` excuses `d` on `surface`: the field is one the entry names, the
+/// scenario matches and a pinned value pair, if any, is the one shown.
+fn covers(k: &Known, surface: Surface, d: &Divergence) -> bool {
+    k.surface == surface
+        && missing(d).is_some_and(|m| {
+            k.field == m
+                && k.scenario.is_none_or(|s| s == d.scenario)
+                && k.values.is_none_or(|(e, g)| e == d.expected && g == d.got)
+        })
+}
+
+/// The ticket of the entry that excuses `d`, if one does. A lookup only: it
+/// never adds an entry and does not ask that an entry still reproduces (the
+/// scenario gate's verdict, [`judge`], does).
+pub fn excusing_ticket(surface: Surface, d: &Divergence) -> Option<&'static str> {
+    KNOWN_DIVERGENCES
+        .iter()
+        .find(|k| covers(k, surface, d))
+        .map(|k| k.ticket)
+}
+
 fn judge_with(table: &[Known], surface: Surface, divergences: &[Divergence]) -> Result<(), String> {
     let mine: Vec<&Known> = table.iter().filter(|k| k.surface == surface).collect();
     let mut seen = vec![false; mine.len()];
     let mut unexpected = Vec::new();
     for d in divergences {
-        let hit = missing(d).and_then(|m| {
-            mine.iter().position(|k| {
-                k.field == m
-                    && k.scenario.is_none_or(|s| s == d.scenario)
-                    && k.values.is_none_or(|(e, g)| e == d.expected && g == d.got)
-            })
-        });
-        match hit {
+        match mine.iter().position(|k| covers(k, surface, d)) {
             Some(i) => seen[i] = true,
             None => unexpected.push(d),
         }

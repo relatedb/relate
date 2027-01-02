@@ -92,6 +92,9 @@ safe_invariance = ["dep:relate", "dep:serde_json"]
 # normalized outcome, the typed comparison and the reference file, shared by
 # every surface's runner. The data lives in `testing/relate-test-support/parity/`.
 parity = ["dep:serde_json"]
+# The Rust API as a surface of the string-hardening run (`parity::rust_answers`):
+# the baseline every other surface's runner compares with.
+rust_api = ["parity", "dep:relate"]
 # The ADR-0395 budget assertion (`nested_eval`): pulls the error registry
 # and the executor's budget constant. Only the two budget-test consumers
 # (relate-executor and relate as dev-deps) enable it, so the

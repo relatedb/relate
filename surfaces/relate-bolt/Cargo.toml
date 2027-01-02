@@ -47,7 +47,7 @@ rustls-pemfile = { workspace = true }
 clap = { workspace = true }
 
 [dev-dependencies]
-relate-test-support = { workspace = true, features = ["bolt", "durability"] }
+relate-test-support = { workspace = true, features = ["bolt", "durability", "parity", "rust_api"] }
 kla = { workspace = true }
 rcgen = "0.14"
 tempfile = { workspace = true }
