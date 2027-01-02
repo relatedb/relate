@@ -170,9 +170,9 @@
       "qid": 21,
       "query_sha256": "bf8f8698e0c6a0202add49fd07ae0152d78736202aba11deecb536ba5c743c52",
       "rows": 1,
-      "db_hits": 36,
-      "allocs": 373,
-      "alloc_bytes": 72868
+      "db_hits": 6,
+      "allocs": 156,
+      "alloc_bytes": 47295
     },
     {
       "qid": 22,
@@ -235,8 +235,8 @@
       "query_sha256": "222f6d24fe3de43df1a5fb4cda884a1c85d9668efd0e5a0e0257354429448026",
       "rows": 1,
       "db_hits": 0,
-      "allocs": 298,
-      "alloc_bytes": 72231
+      "allocs": 153,
+      "alloc_bytes": 48710
     },
     {
       "qid": 30,

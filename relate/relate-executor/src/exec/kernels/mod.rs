@@ -342,7 +342,7 @@ pub(crate) fn try_exists_kernel(
         return Ok(None);
     }
     // The counted expression must be a single property read of a node
-    // variable (the fold's `count(DISTINCT var.key)` family) — anything
+    // variable (the fold's `count([DISTINCT] var.key)` family) — anything
     // richer, or a rel variable's property (the probe's row-shaped eval
     // serves it), keeps the probe.
     if let Some(counted) = counted {

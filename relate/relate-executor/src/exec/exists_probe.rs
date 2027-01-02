@@ -31,7 +31,7 @@ use super::rider::{PathProbe, Rider};
 
 /// What the existence probe counts as a hit — the two shapes it serves:
 /// every complete binding (a multi-pattern `EXISTS { MATCH … }`), or the
-/// boolean-count fold's `count(DISTINCT expr)` being non-null.
+/// boolean-count fold's counted `count([DISTINCT] expr)` being non-null.
 #[derive(Clone, Copy)]
 pub(crate) enum ExistencePred<'a> {
     /// Every complete binding counts.
@@ -289,7 +289,7 @@ struct BoolCount<'a> {
 }
 
 /// One plain `MATCH` clause followed by an ungrouped
-/// `RETURN count(DISTINCT expr) > 0` or `>= 1` — the threshold literal or
+/// `RETURN count([DISTINCT] expr) > 0` or `>= 1` — the threshold literal or
 /// a parameter resolving to it (see [`counted_existence`]) — whose span is
 /// proven raise-free (the counted expression, the pattern constraints and
 /// the `WHERE`): only then can the probe stop at the first qualifying
@@ -343,13 +343,18 @@ fn boolean_count_span<'a>(
     })
 }
 
-/// `count(DISTINCT expr) > 0` or `count(DISTINCT expr) >= 1` — the
-/// threshold as a literal, or as a parameter that resolves to it for this
-/// execution (ADR-0503: an auto-parameterized `> $__AUTO_INT_n__` binds 0
-/// or 1 here exactly as the spelled literal did, and a caller's own
-/// `> $threshold` gains the same recognition; a parameter resolving to
-/// anything else, or absent, keeps the full-count path — the safe arm of
-/// every decline in this recognizer).
+/// `count(expr) > 0`, `count(expr) >= 1` and their `DISTINCT` spellings —
+/// the threshold as a literal, or as a parameter that resolves to it for
+/// this execution (ADR-0503: an auto-parameterized `> $__AUTO_INT_n__`
+/// binds 0 or 1 here exactly as the spelled literal did, and a caller's
+/// own `> $threshold` gains the same recognition; a parameter resolving
+/// to anything else, or absent, keeps the full-count path — the safe arm
+/// of every decline in this recognizer). Both spellings ask the same
+/// question — is at least one matched row's expression non-null? — since
+/// `count` skips nulls either way, so issue 2583's non-distinct form
+/// reuses the issue 2580 probe through this one recognizer. `count(*)`
+/// carries no argument and counts rows, a different question, so it
+/// declines here.
 fn counted_existence<'a>(expr: &'a Expr, params: &BTreeMap<String, Value>) -> Option<&'a Expr> {
     let Expr::Binary { op, left, right } = expr else {
         return None;
@@ -365,26 +370,18 @@ fn counted_existence<'a>(expr: &'a Expr, params: &BTreeMap<String, Value>) -> Op
     if right.seek_value(params) != Some(Value::Int(threshold)) {
         return None;
     }
-    let Expr::Function {
-        name,
-        distinct,
-        args,
-    } = left.as_ref()
-    else {
+    let Expr::Function { name, args, .. } = left.as_ref() else {
         return None;
     };
-    if !*distinct
-        || args.len() != 1
-        || name.with_str(classify_aggregate) != Some(AggregateKind::Count)
-    {
+    if args.len() != 1 || name.with_str(classify_aggregate) != Some(AggregateKind::Count) {
         return None;
     }
     Some(&args[0])
 }
 
 /// Whether `clauses` starts with a plain `MATCH` immediately followed by a
-/// short-circuiting boolean-count existence `RETURN` (`count(DISTINCT x) > 0`
-/// or `>= 1`). Used by fused multi-`MATCH` arms to stand down so the
+/// short-circuiting boolean-count existence `RETURN` (`count([DISTINCT] x)
+/// > 0` or `>= 1`). Used by fused multi-`MATCH` arms to stand down so the
 /// existence probe can stop at the first qualifying binding in `O(1)`.
 pub(crate) fn is_boolean_count_span(clauses: &[Clause], params: &BTreeMap<String, Value>) -> bool {
     boolean_count_span(clauses, params).is_some()
@@ -511,12 +508,16 @@ mod threshold_tests {
     use super::counted_existence;
 
     fn count_cmp(op: BinaryOp, bound: Expr) -> Expr {
+        count_expr(op, true, vec![Expr::Variable("n".into())], bound)
+    }
+
+    fn count_expr(op: BinaryOp, distinct: bool, args: Vec<Expr>, bound: Expr) -> Expr {
         Expr::Binary {
             op,
             left: Box::new(Expr::Function {
                 name: "count".into(),
-                distinct: true,
-                args: vec![Expr::Variable("n".into())],
+                distinct,
+                args,
             }),
             right: Box::new(bound),
         }
@@ -542,6 +543,41 @@ mod threshold_tests {
         assert!(counted_existence(&gte, &no_params()).is_some());
         // Any other literal declines.
         assert!(counted_existence(&count_gt(Expr::Int(1)), &no_params()).is_none());
+    }
+
+    /// Issue 2583: the non-distinct spelling asks the same question —
+    /// `count` skips nulls either way — and recognizes at the same
+    /// thresholds, returning its one argument. `count(*)` (no argument)
+    /// counts rows, a different question, and a two-argument count is not
+    /// a count at all; both decline.
+    #[test]
+    fn non_distinct_counts_recognize_while_star_and_two_args_decline() {
+        let plain = count_expr(
+            BinaryOp::Gt,
+            false,
+            vec![Expr::Variable("n".into())],
+            Expr::Int(0),
+        );
+        assert!(matches!(
+            counted_existence(&plain, &no_params()),
+            Some(Expr::Variable(name)) if name == "n"
+        ));
+        let plain_gte = count_expr(
+            BinaryOp::Gte,
+            false,
+            vec![Expr::Variable("n".into())],
+            Expr::Int(1),
+        );
+        assert!(counted_existence(&plain_gte, &no_params()).is_some());
+        let star = count_expr(BinaryOp::Gt, false, vec![], Expr::Int(0));
+        assert!(counted_existence(&star, &no_params()).is_none());
+        let two = count_expr(
+            BinaryOp::Gt,
+            false,
+            vec![Expr::Variable("n".into()), Expr::Variable("m".into())],
+            Expr::Int(0),
+        );
+        assert!(counted_existence(&two, &no_params()).is_none());
     }
 
     /// ADR-0503: a parameter resolving to the threshold recognizes exactly
@@ -692,6 +728,14 @@ mod probe_gate_tests {
             "MATCH (n:N) WHERE n.k = $k RETURN count(DISTINCT n.k) > 0",
             BTreeMap::from([("k".to_string(), Value::Int(1))]),
         ));
+        // Issue 2583: the non-distinct spelling decodes on the same spans.
+        assert!(decodes("MATCH (n:N) RETURN count(n.k) > 0"));
+        assert!(decodes("MATCH (n:N) RETURN count(n.k) >= 1"));
+        assert!(decodes("MATCH (n:N) WHERE n.k > 0 RETURN count(n.k) > 0"));
+        assert!(decodes_with(
+            "MATCH (n:N) RETURN count(n.k) > $t",
+            BTreeMap::from([("t".to_string(), Value::Int(0))]),
+        ));
     }
 
     /// A span that can raise anywhere declines the probe: arithmetic or a
@@ -714,5 +758,12 @@ mod probe_gate_tests {
         assert!(!decodes(
             "MATCH (n:N {k: 1/n.z}) RETURN count(DISTINCT n.k) > 0"
         ));
+        // The non-distinct spelling carries the identical gate.
+        assert!(!decodes("MATCH (n:N) RETURN count(1/n.k) > 0"));
+        assert!(!decodes(
+            "MATCH (n:N) WHERE 1/n.k = 1 RETURN count(n.k) > 0"
+        ));
+        // `count(*)` counts rows, a different question.
+        assert!(!decodes("MATCH (n:N) RETURN count(*) > 0"));
     }
 }
