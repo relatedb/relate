@@ -6,13 +6,22 @@ name: ESP-IDF check
 # atomics on the relate-core seam (ADR-1026). No tests, no clippy: the
 # Espressif toolchain is newer than the pinned one and fires lints the
 # pinned clippy does not. Device and emulator runs live in relate-embedded.
+#
+# Drafts run nothing here: all three jobs (the atomics source guard and the two
+# compile jobs) run when the PR is ready: `ready_for_review` is not a default `pull_request`
+# type, so it is listed, and the group's `-draft` suffix keeps the flip from
+# cancelling a draft run in flight (the ADR-1050 predicate). `labeled` is not
+# a trigger here, so a label change starts nothing and the jobs keep static
+# names; a Dependabot PR's `full-ci` label therefore does not start this
+# workflow, the next push or a maintainer's batch PR does.
 concurrency:
-  group: espidf-check-${{ github.ref }}
+  group: espidf-check-${{ github.head_ref || github.ref }}${{ (github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) && '-draft' || '' }}
   cancel-in-progress: true
 
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "relate/**"
       - "Cargo.toml"
@@ -38,6 +47,7 @@ env:
 jobs:
   atomics-seam:
     name: 64-bit atomics come from the seam
+    if: ${{ !(github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -50,6 +60,7 @@ jobs:
 
   compile:
     name: relate builds for xtensa-esp32s3-espidf
+    if: ${{ !(github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -78,6 +89,7 @@ jobs:
 
   compile-riscv:
     name: relate builds for riscv32imafc-esp-espidf (ESP32-P4)
+    if: ${{ !(github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
