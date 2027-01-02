@@ -18,33 +18,13 @@
 //!   prunes the index alternative and emits `Project(TopK(NodeScan))` directly.
 
 use relate_ir::{rejects_null_property, Expr, NodePattern, OrderItem};
-use relate_names::{NamedToken, PropKeyId, SmallName, Token};
+use relate_names::{NamedToken, PropKeyId};
 
-use super::compile::{schema_has_range_index, CompiledResiduals};
+use super::compile::{resolved_prop, schema_has_range_index, CompiledResiduals};
 use super::compile_in::{build_in_seek_arm, find_in_list, InSeekSpec};
 use super::plan::{MultiSeekBudget, OrderedWindow, PageBound, PhysicalExpr, PhysicalOp};
 use crate::eval::bytecode::NodeBytecode;
 use crate::graph::{Extremum, SchemaSnapshot};
-
-/// The one node variable's ordered key: `ORDER BY n.k` with a resolved key
-/// token. Any other key shape (alias, expression, another variable) declines.
-fn ordered_key(item: &OrderItem, node_var: &SmallName) -> Option<NamedToken<PropKeyId>> {
-    let Expr::Property {
-        expr: inner,
-        key,
-        key_id,
-    } = &item.expr
-    else {
-        return None;
-    };
-    let Expr::Variable(v) = inner.as_ref() else {
-        return None;
-    };
-    if v != node_var || !matches!(key_id, Token::Id(_)) {
-        return None;
-    }
-    Some((key.clone(), *key_id))
-}
 
 /// Everything [`compile_ordered_root`] needs from the surrounding match.
 pub(super) struct OrderedShape<'a> {
@@ -77,7 +57,7 @@ pub(super) fn compile_ordered_root(
         limit,
     } = shape;
     let node_var = node.variable.as_ref()?;
-    let key_token = ordered_key(order, node_var)?;
+    let key_token = resolved_prop(&order.expr, node_var)?;
     let key_text = key_token.0.to_string();
 
     let non_null = entries

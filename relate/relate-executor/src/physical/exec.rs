@@ -292,18 +292,27 @@ pub(super) fn emit_slots(
         ),
         PhysicalOp::SlotLimit { input, limit } => {
             if *limit == 0 {
-                return Ok(BatchFlow::Stop);
+                return Ok(BatchFlow::Continue);
             }
             let mut seen = 0usize;
+            let mut parent_stopped = false;
             let mut on_inner = |f: &[SlotValue]| -> Result<BatchFlow> {
                 seen += 1;
-                let flow = on_slot(f)?;
+                if matches!(on_slot(f)?, BatchFlow::Stop) {
+                    parent_stopped = true;
+                    return Ok(BatchFlow::Stop);
+                }
                 if seen >= *limit {
                     return Ok(BatchFlow::Stop);
                 }
-                Ok(flow)
+                Ok(BatchFlow::Continue)
             };
-            emit_slots(input, view, walks, params, frame, &mut on_inner)
+            emit_slots(input, view, walks, params, frame, &mut on_inner)?;
+            Ok(if parent_stopped {
+                BatchFlow::Stop
+            } else {
+                BatchFlow::Continue
+            })
         }
         PhysicalOp::NodeIndexSeek {
             label,
@@ -393,6 +402,24 @@ pub(super) fn emit_slots(
         }
         PhysicalOp::OrderedIndexScan { walk, out_slot, .. } => {
             ordered_index_scan(view, walks, *walk, *out_slot, frame, on_slot)
+        }
+        PhysicalOp::DistinctKeyScan { walk, out_slot, .. } => {
+            distinct_key_scan(view, walks, *walk, *out_slot, frame, on_slot)
+        }
+        PhysicalOp::Distinct { input, slot, key } => {
+            let mut seen = crate::distinct_set::DistinctSet::default();
+            let mut on_inner = |f: &[SlotValue]| -> Result<BatchFlow> {
+                let SlotValue::Node(nid) = f[*slot as usize] else {
+                    return Ok(BatchFlow::Continue);
+                };
+                let val = view.node_prop_resolved(nid, key).unwrap_or(Value::Null);
+                if seen.insert_value(&val)? {
+                    on_slot(f)
+                } else {
+                    Ok(BatchFlow::Continue)
+                }
+            };
+            emit_slots(input, view, walks, params, frame, &mut on_inner)
         }
         PhysicalOp::TopK {
             input,
@@ -552,6 +579,35 @@ fn ordered_index_scan(
             if matches!(on_slot(frame)?, BatchFlow::Stop) {
                 return Ok(BatchFlow::Stop);
             }
+        }
+    }
+    Ok(BatchFlow::Continue)
+}
+
+/// Stream one live representative node per distinct key from a declared range
+/// index in key order (ADR-1083 S5). Reads one key at a time via
+/// `next_live_key_at` so a downstream `Limit` stops after the exact page count
+/// with O(1) transient memory.
+fn distinct_key_scan(
+    view: &ExecGraph<'_>,
+    walks: &OpenedWalks,
+    walk: u16,
+    out_slot: u16,
+    frame: &mut [SlotValue],
+    on_slot: &mut dyn FnMut(&[SlotValue]) -> Result<BatchFlow>,
+) -> Result<BatchFlow> {
+    debug_assert!(view.has_no_pending_writes());
+    let Some(mut walk) = walks.take(walk) else {
+        return Err(Error::internal(
+            "a distinct physical scan opened twice or without its walk",
+        ));
+    };
+    view.base().record_walk_read(&walk);
+    while let Some(id) = view.base().next_live_key_at(&mut walk).into_next()? {
+        view.cancel_tick()?;
+        frame[out_slot as usize] = SlotValue::Node(id);
+        if matches!(on_slot(frame)?, BatchFlow::Stop) {
+            return Ok(BatchFlow::Stop);
         }
     }
     Ok(BatchFlow::Continue)

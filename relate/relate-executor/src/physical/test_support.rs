@@ -82,6 +82,7 @@ pub(super) fn any_op(op: &PhysicalOp, pred: &impl Fn(&PhysicalOp) -> bool) -> bo
         | PhysicalOp::NodeIndexSeek { .. }
         | PhysicalOp::NodeIndexMultiSeek { .. }
         | PhysicalOp::OrderedIndexScan { .. }
+        | PhysicalOp::DistinctKeyScan { .. }
         | PhysicalOp::IndexFolds { .. }
         | PhysicalOp::IndexGroupCount { .. }
         | PhysicalOp::ConstantProject { .. } => false,
@@ -90,6 +91,7 @@ pub(super) fn any_op(op: &PhysicalOp, pred: &impl Fn(&PhysicalOp) -> bool) -> bo
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::SlotLimit { input, .. }
+        | PhysicalOp::Distinct { input, .. }
         | PhysicalOp::TopK { input, .. }
         | PhysicalOp::Aggregate { input, .. }
         | PhysicalOp::GroupCount { input, .. } => any_op(input, pred),

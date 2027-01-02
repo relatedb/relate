@@ -108,11 +108,11 @@ fn ordered_shape_declines_what_it_does_not_cover() {
             plan.root
         );
     }
-    // Multi-key, alias key, DISTINCT and expression keys still decline.
+    // Multi-key, alias key, multi-column DISTINCT and expression keys still decline.
     for q in [
         "MATCH (n:Item) RETURN n.k ORDER BY n.k, n.v LIMIT 2",
         "MATCH (n:Item) RETURN n.k AS x ORDER BY x LIMIT 2",
-        "MATCH (n:Item) RETURN DISTINCT n.k ORDER BY n.k LIMIT 2",
+        "MATCH (n:Item) RETURN DISTINCT n.k, n.v ORDER BY n.k LIMIT 2",
         "MATCH (n:Item) RETURN n.k ORDER BY n.k + 1 LIMIT 2",
     ] {
         assert!(compile(&g, q).is_none(), "must not lower: {q}");

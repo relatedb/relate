@@ -404,12 +404,7 @@
   {
    "id": "executor-physical",
    "prefixes": [
-    "relate/relate-executor/src/physical/"
-   ]
-  },
-  {
-   "id": "executor-procedure",
-   "prefixes": [
+    "relate/relate-executor/src/physical/",
     "relate/relate-executor/src/procedure",
     "relate/relate-executor/src/procedure_registry/",
     "relate/relate-executor/src/props",
@@ -418,18 +413,23 @@
     "relate/relate-executor/src/recency",
     "relate/relate-executor/src/redo/",
     "relate/relate-executor/src/row",
-    "relate/relate-executor/src/served",
-    "relate/relate-executor/src/shortest/",
-    "relate/relate-executor/src/show",
-    "relate/relate-executor/src/spatial/",
-    "relate/relate-executor/src/store"
+    "relate/relate-executor/src/served"
    ]
   },
   {
-   "id": "executor-store",
+   "id": "executor-shortest",
    "prefixes": [
+    "relate/relate-executor/src/shortest/",
+    "relate/relate-executor/src/show",
+    "relate/relate-executor/src/spatial/",
+    "relate/relate-executor/src/store",
     "relate/relate-executor/src/store/",
-    "relate/relate-executor/src/tiered",
+    "relate/relate-executor/src/tiered"
+   ]
+  },
+  {
+   "id": "executor-vector",
+   "prefixes": [
     "relate/relate-executor/src/vector",
     "relate/relate-executor/src/vector_similarity/",
     "relate/relate-executor/src/workspace",

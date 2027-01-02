@@ -117,7 +117,7 @@ fn compile_case_b(
     else {
         return None;
     };
-    if *distinct || group_by.is_explicit() || items.is_empty() || patterns.len() != 1 {
+    if group_by.is_explicit() || items.is_empty() || patterns.len() != 1 {
         return None;
     }
     let pat = &patterns[0];
@@ -159,6 +159,26 @@ fn compile_case_b(
     }
     if let Some(w) = match_where {
         collect_conjuncts(w, &mut where_conjuncts);
+    }
+
+    if *distinct {
+        if items.iter().any(|it| crate::eval::is_agg_expr(&it.expr)) {
+            return None;
+        }
+        return super::compile_distinct::compile_distinct_plan(
+            super::compile_distinct::DistinctShape {
+                node,
+                label: label_box.as_deref(),
+                entries,
+                conjuncts: where_conjuncts,
+                items,
+                order,
+                skip: skip.as_ref(),
+                limit: limit.as_ref(),
+                pattern_prop_params,
+            },
+            schema,
+        );
     }
 
     if items.iter().any(|it| crate::eval::is_agg_expr(&it.expr)) {
@@ -400,8 +420,27 @@ impl CompiledResiduals {
     }
 }
 
+/// Recognize `var.key` with a resolved `Token::Id(_)` key token.
+pub(super) fn resolved_prop(expr: &Expr, var: &SmallName) -> Option<NamedToken<PropKeyId>> {
+    let Expr::Property {
+        expr: inner,
+        key,
+        key_id,
+    } = expr
+    else {
+        return None;
+    };
+    if matches!(inner.as_ref(), Expr::Variable(v) if v == var)
+        && matches!(key_id, relate_names::Token::Id(_))
+    {
+        Some((key.clone(), *key_id))
+    } else {
+        None
+    }
+}
+
 /// Compile non-aggregate `RETURN` items over a single node slot.
-fn compile_node_projections(
+pub(super) fn compile_node_projections(
     items: &[relate_ir::Projection],
     node_var: Option<&SmallName>,
 ) -> Option<(Vec<String>, Box<[PhysicalExpr]>)> {
