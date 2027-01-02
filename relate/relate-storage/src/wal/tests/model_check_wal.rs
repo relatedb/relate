@@ -227,7 +227,9 @@ impl Machine for WalStateModel {
                 },
                 WalEvent::RecycleIoError,
             ) if closed_segs > 0 => {
-                self.poison();
+                // Recycling obsolete closed segments never compromises the
+                // active segment; a failed remove_file leaves the WAL active
+                // and retains the un-removed segment for a later retry.
                 Ok(())
             }
             (

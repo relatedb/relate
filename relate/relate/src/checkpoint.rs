@@ -616,13 +616,16 @@ pub(crate) fn check_durability_error(shared: &Shared) -> Result<()> {
     }
 }
 
-/// Snapshot rotate skips the WAL barrier (checkpoint is the durable cut).
-/// Full always barriers; EverySecond also barriers here so a checkpoint that
-/// wins the race against the 1s worker still closes the durability window.
+/// Relaxed modes (`Snapshot`, `EverySecond`) skip the WAL barrier at
+/// rotation: a completed checkpoint is itself a durable cut, and in
+/// `EverySecond` the 1s durability timer barriers every unsynced closed
+/// segment before the active one (ADR-1011) without letting a background
+/// checkpoint rotation failure poison the live WAL (ADR-0643 §4).
+/// `Full` always barriers.
 fn rotate_for_mode(wal: &mut Wal, mode: DurabilityMode) -> Result<u64> {
     match mode {
-        DurabilityMode::Snapshot => wal.rotate_relaxed(),
-        DurabilityMode::Full | DurabilityMode::EverySecond => wal.rotate(),
+        DurabilityMode::Snapshot | DurabilityMode::EverySecond => wal.rotate_relaxed(),
+        DurabilityMode::Full => wal.rotate(),
     }
 }
 

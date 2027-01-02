@@ -1,214 +1,31 @@
-//! The two known engine defects of the recovery open that a kill inside the
-//! `Database` open can reach, pinned narrowly (ADR-1011), as the storage
-//! crate's `open_pins` pins them on the bare WAL. This is a second copy of
-//! that module's decisions on purpose: its helpers sit in another crate's
-//! test tree and are bound to the WAL's canonical state, while this model
-//! reads the WAL directory's listing and the rows.
-//!
-//! # Pinned engine defects
-//!
-//! These are known engine defects; this gate passing is not a clean bill for
-//! the open. Rows are always held strictly equal to a clean open's: a pin
-//! permits a difference in the WAL directory only.
-//!
-//! - **Layout shortfall** (ticket: REL8-4373): a kill after the tail trim and
-//!   before the fresh active segment exists leaves one segment where a clean
-//!   open gives two. Permitted only when the kill fired inside the open and
-//!   the segment count is short by exactly one ([`decide_layout`]).
-//! - **Temporary-file litter** (ticket: REL8-4374): a kill at an early open
-//!   budget leaves `<segment>.log.tmp-<hash>` beside the segment, which no
-//!   later open removes. Permitted only after a fired kill inside the open,
-//!   only for a name `<segment>.log.tmp-*` whose segment a clean open also
-//!   lists, and at most one per segment ([`decide_litter`]); any other name a
-//!   clean open does not list is red.
-//!
-//! - **Uncertain-outcome refusal** (ticket: REL8-4382): after a chain of
-//!   three killed commits a commit is refused with `uncertain WAL outcome
-//!   after safe LSN .. ; close and reopen` in `everysecond` and `snapshot`
-//!   (never in `full`); a reopen clears it with every acknowledged row kept.
-//!   Permitted only where the measuring helper drops a scenario that hit it,
-//!   only that exact step failure, only in those three modes
-//!   ([`decide_refusal`]); a sampled sequence that reaches it stays red.
-//!
-//! The controls named `..._pins_...` go red with "no longer reproduces" when
-//! the engine stops showing the defect, so each permission is removed with its
-//! fix.
+//! Decisions for the WAL directory and outcome of a killed `Database` open
+//! (ADR-1011). Rows and WAL directory listings are held strictly equal to a
+//! clean open's (exact segment count, zero litter); [`decide_open_outcome`]
+//! excuses only a kill that hit best-effort cleanup of `*.tmp-*` leftovers or
+//! obsolete `nodes/*.parquet` snapshot parts.
 
 use relate_test_support::crash_vfs::RefusedCall;
 
-use super::oracle::Check;
-use super::Mode;
-
-/// How the segment count of the open after a kill compares with a clean open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum LayoutVerdict {
-    Same,
-    /// One segment short, after a fired kill: the pinned defect.
-    PinnedShortfall,
-}
-
-impl LayoutVerdict {
-    pub(super) fn is_pinned(self) -> bool {
-        self == Self::PinnedShortfall
-    }
-}
-
-/// Whether the open after a kill left files a clean open does not list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum LitterVerdict {
-    Clean,
-    /// The pinned defect: `files` temporary files, one per repaired segment.
-    PinnedTmp {
-        files: usize,
-    },
-}
-
-impl LitterVerdict {
-    pub(super) fn is_pinned(self) -> bool {
-        matches!(self, Self::PinnedTmp { .. })
-    }
-}
-
-/// Both verdicts of one killed open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct OpenVerdict {
-    pub(super) layout: LayoutVerdict,
-    pub(super) litter: LitterVerdict,
-}
-
-/// The pinned defects; each owns the "engine fixed" decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OpenPin {
-    Layout,
-    Litter,
-    /// The refused commit after three killed ones ([`decide_refusal`]).
-    Refusal,
-}
-
-impl OpenPin {
-    /// `Err` when a control's sequence no longer drove the defect (`hits` is
-    /// the permitted-and-counted occurrences): the engine is fixed, so the
-    /// permission goes.
-    pub(super) fn still_reproduces(self, hits: usize) -> Result<(), String> {
-        if hits > 0 {
-            return Ok(());
-        }
-        let (name, ticket, cue) = match self {
-            Self::Layout => (
-                "layout shortfall",
-                "REL8-4373",
-                "decide_layout and the shortfall arm",
-            ),
-            Self::Litter => ("temporary-file litter", "REL8-4374", "decide_litter"),
-            Self::Refusal => (
-                "uncertain-outcome refusal",
-                "REL8-4382",
-                "decide_refusal and the measuring helper's use of it",
-            ),
-        };
-        Err(format!(
-            "the pinned {name} no longer reproduces: the engine defect is fixed, remove this permission ({ticket}): delete {cue} in open_kill_pins.rs and its control"
-        ))
-    }
-}
-
-/// The segment files of a WAL directory listing (temporary files excluded).
+/// The segment files of a WAL directory listing.
 fn segments(listing: &[String]) -> usize {
     listing.iter().filter(|name| name.ends_with(".log")).count()
 }
 
-/// The open after a kill may differ in its segment count from a clean open
-/// only by the pinned shortfall.
-pub(super) fn decide_layout(
-    fired: bool,
-    after: &[String],
-    clean: &[String],
-) -> Result<LayoutVerdict, String> {
+/// The WAL directory of the open after a kill must match a clean open's
+/// segment count and exact listing (zero litter).
+pub(super) fn decide_open(after: &[String], clean: &[String]) -> Result<(), String> {
     let (have, want) = (segments(after), segments(clean));
-    if have == want {
-        return Ok(LayoutVerdict::Same);
-    }
-    if fired && have + 1 == want {
-        return Ok(LayoutVerdict::PinnedShortfall);
-    }
-    Err(format!(
-        "the open after a kill inside the open lists {have} wal segments, a clean open lists {want} (kill fired: {fired}): only a kill that fired inside the open, with a count short by exactly one, is the pinned layout defect (REL8-4373); engine defect, file it with this sequence"
-    ))
-}
-
-/// The segment a temporary name `<segment>.log.tmp-<rest>` repairs, if it is
-/// one.
-fn tmp_segment(name: &str) -> Option<String> {
-    let (stem, rest) = name.split_once(".log.tmp-")?;
-    (!stem.is_empty() && !rest.is_empty()).then(|| format!("{stem}.log"))
-}
-
-/// A name the open after a kill lists and a clean open does not must be the
-/// pinned litter: a `<segment>.log.tmp-*` file beside a segment a clean open
-/// lists, left by a kill that fired inside the open, at most one per segment.
-pub(super) fn decide_litter(
-    fired: bool,
-    after: &[String],
-    clean: &[String],
-) -> Result<LitterVerdict, String> {
-    let extra: Vec<&String> = after.iter().filter(|name| !clean.contains(name)).collect();
-    if extra.is_empty() {
-        return Ok(LitterVerdict::Clean);
-    }
-    if !fired {
+    if have != want {
         return Err(format!(
-            "the open lists {extra:?} that a clean open does not, though no kill fired inside it: litter without a kill is never the pinned defect (REL8-4374); engine defect, file it with this sequence"
+            "the open after a kill inside the open lists {have} wal segments, a clean open lists {want}: engine defect, file it with this sequence"
         ));
     }
-    let mut repaired: Vec<String> = Vec::new();
-    for name in &extra {
-        let Some(segment) = tmp_segment(name).filter(|segment| clean.contains(segment)) else {
-            return Err(format!(
-                "the open after a kill lists {name:?}, which a clean open does not and which is no `<segment>.log.tmp-*` file beside a segment a clean open lists: only that litter is the pinned defect (REL8-4374); engine defect, file it with this sequence"
-            ));
-        };
-        if repaired.contains(&segment) {
-            return Err(format!(
-                "the open after a kill left a second temporary file for {segment}: the pinned litter (REL8-4374) is at most one per repaired segment; engine defect, file it with this sequence"
-            ));
-        }
-        repaired.push(segment);
+    if after != clean {
+        return Err(format!(
+            "the open after a kill inside the open lists {after:?}, a clean open lists {clean:?}: engine defect, file it with this sequence"
+        ));
     }
-    Ok(LitterVerdict::PinnedTmp {
-        files: repaired.len(),
-    })
-}
-
-/// Both judgments of one killed open's WAL directory.
-pub(super) fn decide_open(
-    fired: bool,
-    after: &[String],
-    clean: &[String],
-) -> Result<OpenVerdict, String> {
-    Ok(OpenVerdict {
-        layout: decide_layout(fired, after, clean)?,
-        litter: decide_litter(fired, after, clean)?,
-    })
-}
-
-/// The exact refusal of the pinned defect: the text before the two LSNs and
-/// the remedy the engine names after them.
-const REFUSAL_PREFIX: &str = "commit failed: storage error: uncertain WAL outcome after safe LSN ";
-const REFUSAL_SUFFIX: &str = "; close and reopen";
-
-/// Whether a failed step is the pinned refusal (ticket: REL8-4382): a commit
-/// step failure ([`Check::StepFailed`]) with exactly that text, in `everysecond`,
-/// `snapshot` or on the memory disk. `Ok` only for it; every other failed step,
-/// the same text in `full`, or another check, is a finding.
-pub(super) fn decide_refusal(mode: Mode, check: Check, detail: &str) -> Result<(), String> {
-    let pinned_mode = matches!(mode, Mode::EverySecond | Mode::Snapshot | Mode::Memory);
-    let exact = detail.starts_with(REFUSAL_PREFIX) && detail.ends_with(REFUSAL_SUFFIX);
-    if check == Check::StepFailed && pinned_mode && exact {
-        return Ok(());
-    }
-    Err(format!(
-        "{mode:?}: a failed step ({check:?}) is not the pinned uncertain-outcome refusal, which is only a commit failing with `{REFUSAL_PREFIX}..{REFUSAL_SUFFIX}` in everysecond, snapshot or memory (REL8-4382): {detail}; engine defect, file it with this sequence"
-    ))
+    Ok(())
 }
 
 /// How the open under a kill ended, judged by [`decide_open_outcome`].
@@ -232,8 +49,8 @@ fn is_lower_hex_32(text: &str) -> bool {
 /// A temporary file the engine's atomic write leaves: the FINAL path
 /// component is `<non-empty stem>.tmp-<32 lowercase hex>`, nothing looser (a
 /// `.tmp-` in a directory component, or a near-miss suffix, is no temporary).
-/// A WAL segment's temporary is not one: it is the pinned litter defect, which
-/// has its own decision (`decide_litter`).
+/// A WAL segment's temporary is not one: any file under `wal/` is judged by
+/// [`decide_open`] against a clean open's WAL listing.
 fn is_engine_temp(path: &str) -> bool {
     if path.starts_with("wal/") {
         return false;

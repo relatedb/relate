@@ -84,9 +84,8 @@ pub mod dense;
 #[allow(dead_code)]
 pub mod follow_model;
 
-/// The kill inside the recovery open and the two engine defects its judgment
-/// pins (ADR-1011); consumed only by the state-machine suite, so dead in the
-/// others.
+/// The kill inside the recovery open (ADR-1011); consumed only by the
+/// state-machine suite, so dead in the others.
 #[allow(dead_code)]
 pub mod open_pins;
 

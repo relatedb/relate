@@ -7,7 +7,9 @@
 
 use relate_core::{Error, Result};
 
-use super::scan::{open_positioned, segment_path, write_magic};
+use crate::vfs::VfsOpen;
+
+use super::scan::{open_positioned, segment_path, write_magic_to_file};
 use super::{BarrierMode, ClosedSegment, SegmentHigh, Wal, MAGIC};
 
 #[derive(Clone, Copy)]
@@ -43,15 +45,6 @@ impl Wal {
     /// Rotate without issuing a durability barrier on either WAL segment.
     pub fn rotate_relaxed(&mut self) -> Result<u64> {
         self.rotate_inner(RotationSync::Relaxed)
-    }
-
-    pub(super) fn rotate_away_from_trimmed_active(&mut self) -> Result<()> {
-        if self.commits > 0 {
-            self.rotate()?;
-            return Ok(());
-        }
-        self.ensure_writable()?;
-        self.swap_to_fresh_segment(RotationSync::Barrier)
     }
 
     pub(super) fn rotate_to_admitting_magic(&mut self, ontology_op: bool) -> Result<()> {
@@ -98,24 +91,27 @@ impl Wal {
     fn swap_to_fresh_segment(&mut self, sync: RotationSync) -> Result<()> {
         let magic = self.new_segment_magic;
         let w = self.state.active_writable_mut()?;
-        let next_id = match w.seg_id.checked_add(1) {
-            Some(id) => id,
-            None => {
-                w.poison();
-                return Err(Error::storage("WAL segment ID overflow"));
-            }
-        };
+        let next_id = w
+            .seg_id
+            .checked_add(1)
+            .ok_or_else(|| Error::storage("WAL segment ID overflow"))?;
         let path = segment_path(&w.source.prefix, next_id);
+        // If creating the new segment file itself fails, nothing on disk was
+        // created or modified and the current active segment remains intact;
+        // only a failure *after* the file exists leaves an uncertain higher
+        // segment and poisons the handle.
+        let created = w.source.vfs.open(&path, VfsOpen::create_truncate())?;
         let sync_new = sync.syncs_new_magic();
-        let next = match write_magic(&*w.source.vfs, &path, magic.bytes(), sync_new)
-            .and_then(|()| open_positioned(&*w.source.vfs, &path, MAGIC.len() as u64))
-        {
-            Ok(next) => next,
-            Err(e) => {
-                w.poison();
-                return Err(e);
-            }
-        };
+        let next =
+            match write_magic_to_file(&*w.source.vfs, &path, created, magic.bytes(), sync_new)
+                .and_then(|()| open_positioned(&*w.source.vfs, &path, MAGIC.len() as u64))
+            {
+                Ok(next) => next,
+                Err(e) => {
+                    w.poison();
+                    return Err(e);
+                }
+            };
         w.install_segment(next_id, next, magic, sync_new)?;
         self.bytes = MAGIC.len() as u64;
         Ok(())

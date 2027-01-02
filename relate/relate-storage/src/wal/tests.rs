@@ -87,7 +87,6 @@ fn seed_legacy_mdbwal02(ops: Vec<RedoOp>) -> Arc<MemoryVfs> {
         &*vfs,
         "wal/00000001.log",
         SegmentMagic::PrePackedOntology.bytes(),
-        true,
     )
     .unwrap();
     write_frame(&*vfs, "wal/00000001.log", &payload);
@@ -104,7 +103,7 @@ fn write_header(vfs: &dyn Vfs, path: &str, len: u32) {
 fn crc_valid_max_commit_timestamp_is_a_storage_error_and_previous_value_replays() {
     for ts in [u64::MAX - 1, u64::MAX] {
         let vfs = Arc::new(MemoryVfs::new());
-        write_magic(&*vfs, "00000001.log", MAGIC, true).unwrap();
+        write_magic(&*vfs, "00000001.log", MAGIC).unwrap();
         let bytes = serde_json::to_vec(&WalRecord {
             lsn: 1,
             commit_ts: ts,

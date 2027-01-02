@@ -176,3 +176,9 @@ placeholder below every LSN the WAL holds.
   header (`[0u8; 8]`) followed by out-of-order unsynced bytes is also
   recovered as a torn tail; a zero-length header with a non-zero
   checksum field remains a hard error.
+- [ADR-1086](./1086-adopted-state-durability-and-idempotent-wal-recovery.md)
+  extends adopted-state barriers to snapshot manifests and open-time WAL
+  repairs, enforces LSN contiguity above `checkpoint_lsn`, makes
+  torn-tail open recovery crash-idempotent with stale temporary-file
+  sweeping, hardens the follower walk, and keeps obsolete-segment
+  recycling non-poisoning.

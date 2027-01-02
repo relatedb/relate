@@ -36,8 +36,24 @@ pub(crate) fn parse_seg_name(name: &str) -> Option<u32> {
     s.parse().ok()
 }
 
-pub(super) fn write_magic(vfs: &dyn Vfs, path: &str, magic: &[u8; 8], sync: bool) -> Result<()> {
-    let mut file = vfs.open(path, VfsOpen::create_truncate())?;
+/// Create a fresh segment file with its 8-byte identity magic and sync both
+/// the file and its parent directory.
+pub(super) fn write_magic(vfs: &dyn Vfs, path: &str, magic: &[u8; 8]) -> Result<()> {
+    let file = vfs.open(path, VfsOpen::create_truncate())?;
+    write_magic_to_file(vfs, path, file, magic, true)
+}
+
+/// Write and optionally sync the 8-byte segment magic to an already-created
+/// segment file handle. Separated from `vfs.open(create_truncate)` so callers
+/// that only poison on partial-file ambiguity can distinguish a failed create
+/// (nothing written on disk) from a failure after the file exists.
+pub(super) fn write_magic_to_file(
+    vfs: &dyn Vfs,
+    path: &str,
+    mut file: Box<dyn VfsFile>,
+    magic: &[u8; 8],
+    sync: bool,
+) -> Result<()> {
     file.write_all(magic)?;
     // The magic is the segment's identity header — a metadata-only write to a
     // fresh file, not the commit barrier. `rotate` barriers the *old* data
@@ -69,7 +85,7 @@ pub(super) fn write_empty_segment(vfs: &dyn Vfs, prefix: &str) -> Result<String>
         vfs.sync_dir(virt_parent(prefix).unwrap_or(""))?;
     }
     let path = segment_path(prefix, FIRST_SEGMENT_ID);
-    write_magic(vfs, &path, MAGIC, true)?;
+    write_magic(vfs, &path, MAGIC)?;
     vfs.sync_dir(prefix)?;
     Ok(path)
 }
@@ -109,8 +125,26 @@ impl SegmentHeader {
 /// clean `MDBWAL03` magic (ADR-0120 §4: the segment holds no durable frames).
 /// Uses atomic replacement rather than truncating in place and leaves the sync
 /// to the next barrier.
-fn repair_magic(vfs: &dyn Vfs, path: &str) -> Result<()> {
+pub(super) fn repair_magic(vfs: &dyn Vfs, path: &str) -> Result<()> {
     crate::vfs::atomic_write(vfs, path, MAGIC)
+}
+
+/// Best-effort sweep of stale `<segment>.log.tmp-<hex>` files left by an
+/// interrupted open-time repair (`replace_torn_tail` or `repair_magic`).
+/// Mirrors `schema_files::sweep_own_temps`: a failed listing or removal is
+/// skipped so the open proceeds and the next writable open retries.
+pub(super) fn sweep_segment_temps(vfs: &dyn Vfs, prefix: &str) {
+    let Ok(names) = vfs.list_dir(prefix) else {
+        return;
+    };
+    for name in names {
+        let is_seg_temp = name.rsplit_once(".tmp-").is_some_and(|(base, _)| {
+            parse_seg_name(base).is_some() && crate::vfs::is_temp_of(&name, base)
+        });
+        if is_seg_temp {
+            let _ = vfs.remove_file(&virt_join(prefix, &name));
+        }
+    }
 }
 
 /// Classify a segment's leading header once so every caller matches the
@@ -226,6 +260,29 @@ pub(super) fn scan_dir(
     from_lsn: u64,
     on_record: &mut impl FnMut(WalRecord) -> Result<()>,
 ) -> Result<()> {
+    scan_dir_inner(vfs, prefix, from_lsn, None, on_record)
+}
+
+/// Like [`scan_dir`], but enforces strict LSN contiguity starting at
+/// `checkpoint_lsn + 1` so a read-only open never replays frames above an
+/// LSN hole left by an out-of-order unsynced writeback (INV-DUR-3(3)).
+pub(super) fn scan_dir_contiguous(
+    vfs: &dyn Vfs,
+    prefix: &str,
+    checkpoint_lsn: u64,
+    on_record: &mut impl FnMut(WalRecord) -> Result<()>,
+) -> Result<()> {
+    let mut expect = checkpoint_lsn.saturating_add(1);
+    scan_dir_inner(vfs, prefix, checkpoint_lsn, Some(&mut expect), on_record)
+}
+
+fn scan_dir_inner(
+    vfs: &dyn Vfs,
+    prefix: &str,
+    from_lsn: u64,
+    mut expect_lsn: Option<&mut u64>,
+    on_record: &mut impl FnMut(WalRecord) -> Result<()>,
+) -> Result<()> {
     let ids = list_segment_ids(vfs, prefix)?;
     let mut last_ts = 0;
     for id in &ids {
@@ -242,6 +299,7 @@ pub(super) fn scan_dir(
                 from_lsn,
                 limit: usize::MAX,
                 last_ts: &mut last_ts,
+                expect_lsn: expect_lsn.as_deref_mut(),
             },
             SegSource { id: *id, active },
             &mut *on_record,
@@ -326,6 +384,7 @@ pub(super) fn records_after_inventory(
                 from_lsn,
                 limit: remaining,
                 last_ts: &mut last_ts,
+                expect_lsn: None,
             },
             SegSource {
                 id: seg,
@@ -346,16 +405,41 @@ pub(super) fn records_after_inventory(
 /// Records and the read cursor after the last delivered frame.
 pub(super) type SegRead = (Vec<WalRecord>, Option<WalCursor>);
 
+/// Whether a tolerated tail on the active segment is also tolerated once that
+/// segment becomes closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TailKind {
+    /// Incomplete frame header/payload or all-zero tail to EOF: tolerated on
+    /// closed segments as well as the active segment, so recovery can create
+    /// the replacement active segment before trimming the torn one.
+    ClosedTolerated,
+    /// Complete final frame with a bad checksum or an all-zero header
+    /// followed by non-zero bytes: tolerated only on the active segment (on a
+    /// closed segment it is bitrot), so recovery must trim it before creating
+    /// the replacement active segment.
+    ActiveOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ToleratedTail {
+    pub(super) at: u64,
+    pub(super) kind: TailKind,
+}
+
 pub(super) struct SegScan {
     pub(super) hint: Option<WalCursor>,
-    /// Offset where a tolerated tail starts: an incomplete frame at EOF on
-    /// any segment (a relaxed rotate skips the barrier, so a torn suffix can
-    /// land on a just-rotated closed segment too), or a complete final frame
-    /// whose checksum failed on the active segment (a relaxed append). The
-    /// same checksum failure in a closed segment is bitrot and stays a hard
-    /// error; a checksum-valid frame whose payload does not decode is never
-    /// tolerated anywhere (ADR-0114).
-    pub(super) tail_at: Option<u64>,
+    /// Offset and kind where a tolerated tail starts: an incomplete frame at
+    /// EOF on any segment (a relaxed rotate skips the barrier, so a torn
+    /// suffix can land on a just-rotated closed segment too), or a complete
+    /// final frame whose checksum failed on the active segment (a relaxed
+    /// append). The same checksum failure in a closed segment is bitrot and
+    /// stays a hard error; a checksum-valid frame whose payload does not
+    /// decode is never tolerated anywhere (ADR-0114).
+    pub(super) tail: Option<ToleratedTail>,
+    /// Whether the active segment had an interpretable unwritten magic that a
+    /// writable open must repair (deferred out of the pure scan so open can
+    /// barrier earlier closed segments first).
+    pub(super) needs_magic_repair: bool,
     /// The segment's identity magic, read from its header on every scan
     /// (ADR-0120 §4 needs it per segment for the ontology-op corruption
     /// check, and `Wal` tracks the active segment's magic from it).
@@ -369,8 +453,16 @@ impl SegScan {
     fn frameless() -> Self {
         Self {
             hint: None,
-            tail_at: None,
+            tail: None,
+            needs_magic_repair: false,
             magic: SegmentMagic::Current,
+        }
+    }
+
+    fn needs_magic_repair() -> Self {
+        Self {
+            needs_magic_repair: true,
+            ..Self::frameless()
         }
     }
 }
@@ -384,6 +476,13 @@ pub(super) struct ScanWindow<'a> {
     pub(super) from_lsn: u64,
     pub(super) limit: usize,
     pub(super) last_ts: &'a mut u64,
+    /// When `Some`, records past `from_lsn` must advance contiguously from
+    /// `*expect_lsn` (`+1` per frame). A frame above a missing earlier LSN
+    /// (e.g. an unsynced earlier segment lost under out-of-order writeback
+    /// across a relaxed rotation) stops the scan at `frame_start` as a
+    /// `ClosedTolerated` tail so recovery never applies a non-prefix state
+    /// (INV-DUR-3(3)).
+    pub(super) expect_lsn: Option<&'a mut u64>,
 }
 
 pub(super) fn read_seg_limited(
@@ -424,7 +523,7 @@ pub(super) fn scan_seg(
     vfs: &dyn Vfs,
     path: &str,
     start_off: u64,
-    window: ScanWindow<'_>,
+    mut window: ScanWindow<'_>,
     segment: SegSource,
     mut on_record: impl FnMut(WalRecord) -> Result<()>,
 ) -> Result<SegScan> {
@@ -450,7 +549,7 @@ pub(super) fn scan_seg(
     let mut pos = start_off.max(MAGIC.len() as u64);
     let mut delivered = 0;
     let mut end = None;
-    let tail_at = loop {
+    let tail = loop {
         if delivered >= window.limit {
             break None;
         }
@@ -461,7 +560,10 @@ pub(super) fn scan_seg(
         let frame_start = pos;
         if remaining < 8 {
             // Incomplete frame header at EOF.
-            break Some(frame_start);
+            break Some(ToleratedTail {
+                at: frame_start,
+                kind: TailKind::ClosedTolerated,
+            });
         }
         let mut hdr = [0u8; 8];
         f.read_exact(&mut hdr)?;
@@ -485,8 +587,19 @@ pub(super) fn scan_seg(
         // a synced closed segment stay a hard corruption error. A length-0
         // header with a non-zero checksum field is always corruption.
         if len == 0 {
-            if hdr == [0u8; 8] && (segment.active || tail_is_zero(&mut *f, file_len)?) {
-                break Some(frame_start);
+            if hdr == [0u8; 8] {
+                if tail_is_zero(&mut *f, file_len)? {
+                    break Some(ToleratedTail {
+                        at: frame_start,
+                        kind: TailKind::ClosedTolerated,
+                    });
+                }
+                if segment.active {
+                    break Some(ToleratedTail {
+                        at: frame_start,
+                        kind: TailKind::ActiveOnly,
+                    });
+                }
             }
             return Err(Error::storage(format!(
                 "invalid WAL payload length 0 in {path}"
@@ -497,14 +610,20 @@ pub(super) fn scan_seg(
             .ok_or_else(|| Error::storage(format!("WAL length overflow: {path}")))?;
         if payload_end > file_len {
             // Incomplete payload at EOF.
-            break Some(frame_start);
+            break Some(ToleratedTail {
+                at: frame_start,
+                kind: TailKind::ClosedTolerated,
+            });
         }
         let mut payload = vec![0u8; len];
         f.read_exact(&mut payload)?;
         pos = payload_end;
         if crc32fast::hash(&payload) != crc {
             if segment.active && pos == file_len {
-                break Some(frame_start);
+                break Some(ToleratedTail {
+                    at: frame_start,
+                    kind: TailKind::ActiveOnly,
+                });
             }
             return Err(Error::storage("WAL checksum mismatch"));
         }
@@ -528,9 +647,20 @@ pub(super) fn scan_seg(
                 rec.commit_ts, *window.last_ts
             )));
         }
-        *window.last_ts = rec.commit_ts;
         super::validate_redo_ids(&rec.ops)?;
         if rec.lsn > window.from_lsn {
+            if let Some(expect) = window.expect_lsn.as_deref_mut() {
+                if rec.lsn > *expect {
+                    break Some(ToleratedTail {
+                        at: frame_start,
+                        kind: TailKind::ClosedTolerated,
+                    });
+                }
+                if rec.lsn == *expect {
+                    *expect = expect.saturating_add(1);
+                }
+            }
+            *window.last_ts = rec.commit_ts;
             end = Some(WalCursor {
                 lsn: rec.lsn,
                 seg_id: segment.id,
@@ -539,11 +669,14 @@ pub(super) fn scan_seg(
             });
             on_record(rec)?;
             delivered += 1;
+        } else {
+            *window.last_ts = rec.commit_ts;
         }
     };
     Ok(SegScan {
         hint: end,
-        tail_at,
+        tail,
+        needs_magic_repair: false,
         magic,
     })
 }
@@ -587,8 +720,14 @@ pub(super) struct SegmentScan {
     pub(super) current_bytes: u64,
     pub(super) current_commits: u64,
     pub(super) cursor: Option<WalCursor>,
+    /// High-water mark of the active segment's uncheckpointed frames (`None`
+    /// when frameless or when every frame is `<= checkpoint_lsn`, in which
+    /// case the segment is already covered by the published checkpoint and
+    /// immediately recyclable).
+    pub(super) active_high: Option<SegmentHigh>,
     pub(super) trims: Vec<(String, u64)>,
-    pub(super) trimmed_active: bool,
+    pub(super) active_tail_kind: Option<TailKind>,
+    pub(super) needs_magic_repair: bool,
     /// Identity magic of the active (highest) segment. Defaults to
     /// `MDBWAL03` when the active segment was too short to scan (a
     /// read-only open skips it); such a WAL never appends.
@@ -604,6 +743,7 @@ pub(super) struct SegmentScan {
 /// through the scan window's `last_ts` out-param.
 struct Recovery {
     checkpoint_lsn: u64,
+    expect_lsn: u64,
     mode: ScanMode,
     cursor: Option<WalCursor>,
     trims: Vec<(String, u64)>,
@@ -613,6 +753,7 @@ impl Recovery {
     fn new(checkpoint_lsn: u64, mode: ScanMode) -> Self {
         Self {
             checkpoint_lsn,
+            expect_lsn: checkpoint_lsn.saturating_add(1),
             mode,
             cursor: None,
             trims: Vec::new(),
@@ -627,18 +768,18 @@ impl Recovery {
     }
 
     /// Absorb one scanned segment: adopt its read cursor and, on writable
-    /// recovery only, record a tolerated tail for the later trim. Reports
-    /// whether a tail was recorded, so the caller never re-derives it.
-    fn absorb(&mut self, scan: &SegScan, path: &str) -> bool {
+    /// recovery only, record a tolerated tail for the later trim, returning
+    /// the recorded tail's kind if any.
+    fn absorb(&mut self, scan: &SegScan, path: &str) -> Option<TailKind> {
         if let Some(hint) = scan.hint {
             self.cursor = Some(hint);
         }
-        match scan.tail_at {
-            Some(at) if self.mode.records_trims() => {
-                self.trims.push((path.to_string(), at));
-                true
+        match scan.tail {
+            Some(tail) if self.mode.records_trims() => {
+                self.trims.push((path.to_string(), tail.at));
+                Some(tail.kind)
             }
-            _ => false,
+            _ => None,
         }
     }
 }
@@ -673,7 +814,7 @@ pub(super) fn scan_segments(
         &path,
         current_id,
         header_policy,
-        mode,
+        &mut recovery,
         &mut last_commit_ts,
         |rec| {
             if rec.lsn > checkpoint_lsn {
@@ -681,13 +822,21 @@ pub(super) fn scan_segments(
             }
         },
     )?;
-    let trimmed_active = recovery.absorb(&scan, &path);
+    let active_tail_kind = recovery.absorb(&scan, &path);
+    let active_high = scan.hint.map(|hint| SegmentHigh {
+        max_lsn: hint.lsn,
+        commit_ts: hint.commit_ts,
+    });
     // A frameless segment's physical length is where the active segment
     // resumes — exactly as a fully scanned segment resumes at its tolerated
-    // tail, if any, or its physical end.
-    let current_bytes = match scan.tail_at {
-        Some(at) => at,
-        None => vfs.metadata(&path)?.len,
+    // tail, if any, or its physical end. When a writable open defers magic
+    // repair, the repaired segment will hold exactly `MAGIC.len()` bytes.
+    let current_bytes = if scan.needs_magic_repair {
+        MAGIC.len() as u64
+    } else if let Some(tail) = scan.tail {
+        tail.at
+    } else {
+        vfs.metadata(&path)?.len
     };
     Ok(SegmentScan {
         closed,
@@ -696,8 +845,10 @@ pub(super) fn scan_segments(
         current_bytes,
         current_commits,
         cursor: recovery.cursor,
+        active_high,
         trims: recovery.trims,
-        trimmed_active,
+        active_tail_kind,
+        needs_magic_repair: scan.needs_magic_repair,
         current_magic: scan.magic,
     })
 }
@@ -727,9 +878,10 @@ fn scan_closed_segments(
                     &path,
                     0,
                     ScanWindow {
-                        from_lsn: 0,
+                        from_lsn: recovery.checkpoint_lsn,
                         limit: usize::MAX,
                         last_ts: last_commit_ts,
+                        expect_lsn: Some(&mut recovery.expect_lsn),
                     },
                     SegSource { id, active: false },
                     |_| Ok(()),
@@ -771,11 +923,15 @@ fn scan_active_segment(
     path: &str,
     id: u32,
     header_policy: ActiveHeaderPolicy,
-    mode: ScanMode,
+    recovery: &mut Recovery,
     last_commit_ts: &mut u64,
     mut on_record: impl FnMut(&WalRecord),
 ) -> Result<SegScan> {
-    match (classify_segment_header(vfs, path)?, header_policy, mode) {
+    match (
+        classify_segment_header(vfs, path)?,
+        header_policy,
+        recovery.mode,
+    ) {
         (
             SegmentHeader::ShortPrefix | SegmentHeader::Zeroed,
             ActiveHeaderPolicy::RequireMagic,
@@ -794,7 +950,7 @@ fn scan_active_segment(
             SegmentHeader::ShortPrefix | SegmentHeader::Zeroed,
             ActiveHeaderPolicy::TolerateUnwritten,
             ScanMode::Writable,
-        ) => repair_magic(vfs, path)?,
+        ) => return Ok(SegScan::needs_magic_repair()),
         (SegmentHeader::Whole | SegmentHeader::Invalid, _, _) => {}
     }
     scan_seg(
@@ -802,9 +958,10 @@ fn scan_active_segment(
         path,
         0,
         ScanWindow {
-            from_lsn: 0,
+            from_lsn: recovery.checkpoint_lsn,
             limit: usize::MAX,
             last_ts: last_commit_ts,
+            expect_lsn: Some(&mut recovery.expect_lsn),
         },
         SegSource { id, active: true },
         |rec| {

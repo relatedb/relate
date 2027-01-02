@@ -140,7 +140,7 @@ fn ontology_op_in_mdbwal01_segment_is_corruption_at_open_replay_and_record_read(
     // The same frame in an MDBWAL02 segment is legitimate and replays.
     let vfs = Arc::new(MemoryVfs::new());
     vfs.create_dir_all("wal").unwrap();
-    write_magic(&*vfs, "wal/00000001.log", ONTOLOGY_MAGIC, true).unwrap();
+    write_magic(&*vfs, "wal/00000001.log", ONTOLOGY_MAGIC).unwrap();
     write_frame(&*vfs, "wal/00000001.log", &payload(1, 1));
     let wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
     assert!(wal.ontology_held());

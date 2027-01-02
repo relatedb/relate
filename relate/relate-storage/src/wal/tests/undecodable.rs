@@ -142,7 +142,7 @@ fn undecodable_later_segment_fails_open_before_any_repair_write() {
     // bytes untouched.
     let vfs = Arc::new(MemoryVfs::new());
     vfs.create_dir_all("wal").unwrap();
-    write_magic(&*vfs, "wal/00000001.log", MAGIC, true).unwrap();
+    write_magic(&*vfs, "wal/00000001.log", MAGIC).unwrap();
     write_frame(
         &*vfs,
         "wal/00000001.log",
@@ -153,7 +153,7 @@ fn undecodable_later_segment_fails_open_before_any_repair_write() {
         .unwrap()
         .write_all(b"{")
         .unwrap();
-    write_magic(&*vfs, "wal/00000002.log", MAGIC, true).unwrap();
+    write_magic(&*vfs, "wal/00000002.log", MAGIC).unwrap();
     let frame_offset = vfs.metadata("wal/00000002.log").unwrap().len;
     write_frame(&*vfs, "wal/00000002.log", &unknown_op_payload(2, 2));
     let before = wal_dir_state(&*vfs, "wal");
@@ -172,10 +172,10 @@ fn undecodable_later_segment_fails_open_before_any_repair_write() {
     // failure in a closed segment must leave the active tail untrimmed.
     let vfs = Arc::new(MemoryVfs::new());
     vfs.create_dir_all("wal").unwrap();
-    write_magic(&*vfs, "wal/00000001.log", MAGIC, true).unwrap();
+    write_magic(&*vfs, "wal/00000001.log", MAGIC).unwrap();
     let frame_offset = vfs.metadata("wal/00000001.log").unwrap().len;
     write_frame(&*vfs, "wal/00000001.log", &unknown_op_payload(1, 1));
-    write_magic(&*vfs, "wal/00000002.log", MAGIC, true).unwrap();
+    write_magic(&*vfs, "wal/00000002.log", MAGIC).unwrap();
     let payload = br#"{"lsn":2,"commit_ts":2,"ops":[]}"#;
     write_bad_crc_frame(&*vfs, "wal/00000002.log", payload);
     let before = wal_dir_state(&*vfs, "wal");

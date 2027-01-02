@@ -219,13 +219,13 @@ pub const CHECKPOINT_CALLS: usize = 9;
 /// The most mutating VFS calls an open of a disk the state machine builds
 /// was measured making: trim a torn tail, one barrier per closed segment a
 /// relaxed rotation left unsynced, then start the fresh active segment with
-/// its magic and a directory sync. 21 is the most any open reached over 100
+/// its magic and a directory sync. 19 is the most any open reached over 100
 /// pinned-seed runs of the suite; the measuring test
 /// (`an_open_makes_at_most_open_calls_mutating_calls`) reaches it with a chain
 /// of nine relaxed segments and a torn append (an open of a longer chain makes
 /// one call more per segment, past any budget drawn). A `KilledOpen` budget is
 /// drawn below it, so it is often not spent; a clean disk makes one call.
-pub const OPEN_CALLS: usize = 21;
+pub const OPEN_CALLS: usize = 19;
 
 /// A flaw a proof test plants in the reference model, to show the suite
 /// notices it. Production runs use [`ModelFlaw::None`] only.

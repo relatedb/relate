@@ -17,7 +17,7 @@ fn the_frame_format_bounds_the_scanner_zero_loudly_overruns_as_torn_tails() {
     // (ADR-0492: a corrupt segment is not a refused commit). An all-zero
     // header run is the unsynced length extension tolerated as a torn tail.
     let vfs = Arc::new(MemoryVfs::new());
-    write_magic(&*vfs, "00000001.log", MAGIC, true).unwrap();
+    write_magic(&*vfs, "00000001.log", MAGIC).unwrap();
     let mut f = vfs.open("00000001.log", VfsOpen::append_create()).unwrap();
     f.write_all(&1u32.to_le_bytes()).unwrap();
     f.write_all(&0u32.to_le_bytes()).unwrap();
@@ -38,7 +38,7 @@ fn the_frame_format_bounds_the_scanner_zero_loudly_overruns_as_torn_tails() {
     // replay paths answer the records before it.
     for len in [Error::WAL_PAYLOAD_CAP_BYTES as u32 + 1, u32::MAX] {
         let vfs = Arc::new(MemoryVfs::new());
-        write_magic(&*vfs, "00000001.log", MAGIC, true).unwrap();
+        write_magic(&*vfs, "00000001.log", MAGIC).unwrap();
         write_header(&*vfs, "00000001.log", len);
         let (wal, trimmed) = Wal::open_with_report(
             Arc::clone(&vfs) as Arc<dyn Vfs>,

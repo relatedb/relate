@@ -410,8 +410,26 @@ fn the_listed_sampled_defects_still_reproduce() {
 /// run of the tier.
 #[test]
 fn the_stale_entry_message_ends_with_the_remediation() {
-    let entry = &SAMPLED_FAILURES[0];
-    let message = gone(entry, "PowerLoss", entry.losses[0].witness);
+    use crate::oracle::Kind;
+    use crate::sampled_defects::{Alt, Loss, Text};
+
+    let entry = SampledFailure {
+        ticket: "REL8-0000",
+        summary: "synthetic defect",
+        codec: SnapshotCodecKind::Parquet,
+        kinds: &[Kind::OpenFailed],
+        root: Root::Kill,
+        losses: &[Alt {
+            value: Loss::PowerLoss,
+            witness: &[Op::Plain(Step::AppendA)],
+        }],
+        texts: &[Alt {
+            value: Text::MissingNodesPart,
+            witness: &[Op::Plain(Step::AppendA)],
+        }],
+        later: &[],
+    };
+    let message = gone(&entry, "PowerLoss", entry.losses[0].witness);
     for part in ["Why it is a rule:", "How to fix:", "Escalate when:"] {
         assert!(message.contains(part), "{message}");
     }

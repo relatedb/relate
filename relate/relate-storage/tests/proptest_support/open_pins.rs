@@ -1,39 +1,13 @@
 //! The kill inside the recovery open (`WalTransition::KilledOpen`), run on a
-//! twin of a disk and judged against a clean open of another twin, with the two
-//! known engine defects the judgment permits (ADR-1011).
+//! twin of a disk and judged against a clean open of another twin (ADR-1011).
 //!
 //! # What a killed open must give
 //!
 //! The open after a kill inside the open must give what a clean open of the
 //! same disk gives: the same LSN, the same resident-record digest (no commit
-//! lost, none misordered) and the same live segment count, and the WAL
-//! directory must hold the same files. Two differences are known engine
-//! defects, each pinned narrowly, counted and proven by a control.
-//!
-//! # Pinned engine defects
-//!
-//! These are known engine defects; this gate passing is not a clean bill for
-//! the open.
-//!
-//! - **Layout shortfall** (ticket: REL8-4373): a kill after the tail trim and
-//!   before the fresh active segment exists leaves one segment where a clean
-//!   open gives two. Permitted only when the kill fired inside the open, the
-//!   LSN and the digest are equal, and the segment count is short by exactly
-//!   one ([`decide_layout`]). The model keeps no segment count after a kill or
-//!   a cut (its layout is never known again), so nothing later compares a
-//!   count against the missing segment; the follow-on control in
-//!   `wal_open_kill/pins.rs` shows the log stays usable (appends, a rotation,
-//!   a cut) and any later LSN, digest, lost or misordered record is red.
-//! - **Temporary-file litter** (ticket: REL8-4374): a kill while the trimmed
-//!   segment is rewritten leaves `<segment>.log.tmp-<hash>` beside it, which
-//!   no later open removes. Permitted only after a fired kill inside the open,
-//!   only for a name `<segment>.log.tmp-*` whose segment a clean open also
-//!   lists, and at most one such file per segment ([`decide_litter`]); any
-//!   other name that a clean open does not list is red.
-//!
-//! The controls named `..._pins_...` go red with "no longer reproduces" when
-//! the engine stops showing the defect, so each permission is removed with its
-//! fix.
+//! lost, none misordered), the same live segment count, and the WAL directory
+//! must hold the exact same files (zero shortfall and zero temporary-file
+//! litter).
 
 use std::sync::Arc;
 
@@ -61,134 +35,28 @@ pub fn observe(wal: &Wal, vfs: &dyn Vfs, prefix: &str, checkpoint_lsn: u64) -> O
     }
 }
 
-/// How the segment count of the open after a kill compares with a clean open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LayoutVerdict {
-    Same,
-    /// One segment short, after a fired kill: the pinned defect.
-    PinnedShortfall,
-}
-
-/// Whether the open after a kill left files a clean open does not list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LitterVerdict {
-    Clean,
-    /// The pinned defect: `files` temporary files, one per repaired segment.
-    PinnedTmp {
-        files: usize,
-    },
-}
-
-/// Both verdicts of one killed open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OpenVerdict {
-    pub layout: LayoutVerdict,
-    pub litter: LitterVerdict,
-}
-
-/// The two pinned defects; each owns the "engine fixed" decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OpenPin {
-    Layout,
-    Litter,
-}
-
-impl OpenPin {
-    /// `Err` when a control's sequence no longer drove the defect (`hits` is
-    /// the permitted-and-counted occurrences): the engine is fixed, so the
-    /// permission goes.
-    pub fn still_reproduces(self, hits: usize) -> Result<(), String> {
-        if hits > 0 {
-            return Ok(());
-        }
-        let (name, ticket, cue) = match self {
-            Self::Layout => (
-                "layout shortfall",
-                "REL8-4373",
-                "decide_layout and the shortfall arm",
-            ),
-            Self::Litter => ("temporary-file litter", "REL8-4374", "decide_litter"),
-        };
-        Err(format!(
-            "the pinned {name} no longer reproduces: the engine defect is fixed, remove this permission ({ticket}): delete {cue} in open_pins.rs and its control"
-        ))
-    }
-}
-
-/// The open after a kill must keep the LSN and the digest exactly, and may
-/// differ in its segment count only by the pinned shortfall.
-pub fn decide_layout(
-    fired: bool,
-    after: &CanonicalWalState,
-    clean: &CanonicalWalState,
-) -> Result<LayoutVerdict, String> {
-    if after.lsn != clean.lsn || after.op_digest != clean.op_digest {
+/// The open after a kill inside the open must match a clean open's exact LSN,
+/// digest, segment count, and directory file listing.
+pub fn decide_open(after: &OpenObs, clean: &OpenObs) -> Result<(), String> {
+    if after.state.lsn != clean.state.lsn || after.state.op_digest != clean.state.op_digest {
         return Err(format!(
-            "the open after a kill inside the open gave LSN {} and digest {:#x}, a clean open gives LSN {} and digest {:#x}: a commit was lost or changed, never covered by a pin (the layout pin REL8-4373 permits a segment shortfall only); engine defect, file it with this transition sequence",
-            after.lsn, after.op_digest, clean.lsn, clean.op_digest
+            "the open after a kill inside the open gave LSN {} and digest {:#x}, a clean open gives LSN {} and digest {:#x}: a commit was lost or changed; engine defect, file it with this transition sequence",
+            after.state.lsn, after.state.op_digest, clean.state.lsn, clean.state.op_digest
         ));
     }
-    if after.segments == clean.segments {
-        return Ok(LayoutVerdict::Same);
-    }
-    match (after.segments, clean.segments) {
-        (Some(have), Some(want)) if fired && have + 1 == want => Ok(LayoutVerdict::PinnedShortfall),
-        _ => Err(format!(
-            "the open after a kill inside the open has segments {:?}, a clean open gives {:?} (kill fired: {fired}): only a kill that fired inside the open, with a count short by exactly one, is the pinned layout defect (REL8-4373); engine defect, file it with this transition sequence",
-            after.segments, clean.segments
-        )),
-    }
-}
-
-/// The segment a temporary name `<segment>.log.tmp-<rest>` repairs, if it is
-/// one.
-fn tmp_segment(name: &str) -> Option<String> {
-    let (stem, rest) = name.split_once(".log.tmp-")?;
-    (!stem.is_empty() && !rest.is_empty()).then(|| format!("{stem}.log"))
-}
-
-/// A name the open after a kill lists and a clean open does not must be the
-/// pinned litter: a `<segment>.log.tmp-*` file beside a segment a clean open
-/// lists, left by a kill that fired inside the open, at most one per segment.
-pub fn decide_litter(
-    fired: bool,
-    after: &[String],
-    clean: &[String],
-) -> Result<LitterVerdict, String> {
-    let extra: Vec<&String> = after.iter().filter(|name| !clean.contains(name)).collect();
-    if extra.is_empty() {
-        return Ok(LitterVerdict::Clean);
-    }
-    if !fired {
+    if after.state.segments != clean.state.segments {
         return Err(format!(
-            "the open lists {extra:?} that a clean open does not, though no kill fired inside it: litter without a kill is never the pinned defect (REL8-4374); engine defect, file it with this transition sequence"
+            "the open after a kill inside the open has segments {:?}, a clean open gives {:?}: engine defect, file it with this transition sequence",
+            after.state.segments, clean.state.segments
         ));
     }
-    let mut repaired: Vec<String> = Vec::new();
-    for name in &extra {
-        let Some(segment) = tmp_segment(name).filter(|segment| clean.contains(segment)) else {
-            return Err(format!(
-                "the open after a kill lists {name:?}, which a clean open does not and which is no `<segment>.log.tmp-*` file beside a segment a clean open lists: only that litter is the pinned defect (REL8-4374); engine defect, file it with this transition sequence"
-            ));
-        };
-        if repaired.contains(&segment) {
-            return Err(format!(
-                "the open after a kill left a second temporary file for {segment}: the pinned litter (REL8-4374) is at most one per repaired segment; engine defect, file it with this transition sequence"
-            ));
-        }
-        repaired.push(segment);
+    if after.names != clean.names {
+        return Err(format!(
+            "the open after a kill inside the open lists {:?}, a clean open lists {:?}: engine defect, file it with this transition sequence",
+            after.names, clean.names
+        ));
     }
-    Ok(LitterVerdict::PinnedTmp {
-        files: repaired.len(),
-    })
-}
-
-/// Both judgments of one killed open.
-pub fn decide_open(fired: bool, after: &OpenObs, clean: &OpenObs) -> Result<OpenVerdict, String> {
-    Ok(OpenVerdict {
-        layout: decide_layout(fired, &after.state, &clean.state)?,
-        litter: decide_litter(fired, &after.names, &clean.names)?,
-    })
+    Ok(())
 }
 
 /// One kill inside an open, on a twin of a disk, with the open after it.
@@ -202,7 +70,7 @@ pub struct KilledOpenRun {
     pub repairing: bool,
     pub clean: OpenObs,
     pub after: OpenObs,
-    pub verdict: Result<OpenVerdict, String>,
+    pub verdict: Result<(), String>,
     /// The twin the kill ran on, and the WAL its second open returned.
     pub twin: Arc<CrashVfs>,
     pub reopened: Wal,
@@ -237,7 +105,7 @@ pub fn run_killed_open(
         fired,
         open_calls,
         repairing: seeded != clean.names,
-        verdict: decide_open(fired, &after_obs, &clean),
+        verdict: decide_open(&after_obs, &clean),
         clean,
         after: after_obs,
         twin,

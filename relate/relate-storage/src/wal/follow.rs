@@ -127,7 +127,19 @@ fn walk_follow_segments(
 ) -> Result<FollowOutcome> {
     let mut records: Vec<WalRecord> = Vec::new();
     let mut next: Option<WalCursor> = None;
-    let mut last_ts = start.cursor.commit_ts;
+    // When resuming from a live cursor offset, every frame we read is past
+    // `start.cursor.commit_ts`. When restarting from offset 0 of the earliest
+    // remaining segment (because the cursor's segment was recycled), that
+    // segment may still hold already-consumed frames with `lsn <= from_lsn`
+    // and `commit_ts <= start.cursor.commit_ts`: start `scan_ts` at 0 so
+    // within-segment monotonicity is still checked, and verify delivered
+    // frames (`lsn > from_lsn`) advance past `delivered_ts`.
+    let mut scan_ts = if start.from_live {
+        start.cursor.commit_ts
+    } else {
+        0
+    };
+    let mut delivered_ts = start.cursor.commit_ts;
     let from_lsn = start.cursor.lsn;
     let mut expect = from_lsn.saturating_add(1);
     for seg in ctx
@@ -152,7 +164,8 @@ fn walk_follow_segments(
             ScanWindow {
                 from_lsn,
                 limit: remaining,
-                last_ts: &mut last_ts,
+                last_ts: &mut scan_ts,
+                expect_lsn: None,
             },
             SegSource { id: seg, active },
         )?;
@@ -160,6 +173,13 @@ fn walk_follow_segments(
             if rec.lsn != expect {
                 return Ok(FollowOutcome::Gap);
             }
+            if !super::commit_ts_advances(delivered_ts, rec.commit_ts) {
+                return Err(relate_core::Error::storage(format!(
+                    "non-increasing or unsupported WAL commit timestamp {} after {} in {path}",
+                    rec.commit_ts, delivered_ts
+                )));
+            }
+            delivered_ts = rec.commit_ts;
             expect = expect.saturating_add(1);
         }
         if let Some(hint) = end {
@@ -169,6 +189,7 @@ fn walk_follow_segments(
     }
     match next {
         Some(next) => Ok(FollowOutcome::Records { records, next }),
+        None if from_lsn < ctx.checkpoint_lsn => Ok(FollowOutcome::Gap),
         None => Ok(FollowOutcome::Idle {
             next: Some(start.idle_cursor(ctx, active_id)?),
         }),

@@ -52,42 +52,132 @@ impl Wal {
             write_empty_segment(&*vfs, prefix)?;
         }
         let current_id = *ids.last().unwrap();
-        // Tolerated-tail trims are applied only after every segment has been
-        // scanned without error: a hard failure must leave all WAL bytes
-        // untouched (ADR-0114).
+        // Tolerated-tail trims and magic repairs are applied only after every
+        // segment has been scanned without error: a hard failure must leave
+        // all WAL bytes untouched (ADR-0114).
         let mut scan = scan_segments(&*vfs, prefix, &ids, checkpoint_lsn, ScanMode::Writable)?;
-        let mut trimmed_tails = Vec::new();
-        for (path, end) in &scan.trims {
-            let discarded_bytes = replace_torn_tail(&*vfs, path, *end)?;
-            let tail = TrimmedTail {
-                path: path.clone(),
-                discarded_bytes,
-            };
-            on_trim(&tail);
-            trimmed_tails.push(tail);
-        }
-        let active_path = segment_path(prefix, current_id);
-        let file = open_positioned(&*vfs, &active_path, scan.current_bytes)?;
-        let trimmed_active = scan.trimmed_active;
+        // Sweep stale `<segment>.log.tmp-*` files left by an interrupted
+        // open-time repair (best-effort, after validation succeeded).
+        sweep_segment_temps(&*vfs, prefix);
+
         let durable = vfs.durable();
+        let mut source = WalSource::new(vfs, prefix, std::mem::take(&mut scan.closed));
+        // Any open-time repair (`repair_magic`, `replace_torn_tail`, or
+        // creating a replacement active segment) syncs the WAL directory and
+        // makes a later segment reachable. Barrier every earlier framed closed
+        // segment first so no later frame can ever survive above an unsynced
+        // earlier one (INV-DUR-3(3), ADR-1011).
+        if scan.needs_magic_repair || !scan.trims.is_empty() {
+            source.barrier_closed()?;
+        }
+
+        let active_path = segment_path(prefix, current_id);
+        if scan.needs_magic_repair {
+            repair_magic(&*source.vfs, &active_path)?;
+        }
+
+        let apply_trims = |vfs: &dyn Vfs,
+                           trims: &[(String, u64)],
+                           on_trim: &mut dyn FnMut(&TrimmedTail)|
+         -> Result<Vec<TrimmedTail>> {
+            let mut trimmed = Vec::with_capacity(trims.len());
+            for (path, end) in trims {
+                let discarded_bytes = replace_torn_tail(vfs, path, *end)?;
+                let tail = TrimmedTail {
+                    path: path.clone(),
+                    discarded_bytes,
+                };
+                on_trim(&tail);
+                trimmed.push(tail);
+            }
+            Ok(trimmed)
+        };
+
+        let (seg_id, file, active_magic, durability, trimmed_tails) =
+            if let Some(tail_kind) = scan.active_tail_kind {
+                let next_id = current_id
+                    .checked_add(1)
+                    .ok_or_else(|| Error::storage("WAL segment ID overflow"))?;
+                let next_magic = SegmentMagic::written_for(scan.current_magic.holds_ontology());
+                let next_path = segment_path(prefix, next_id);
+                // When the torn tail is also tolerated on a closed segment
+                // (incomplete frame or zeroed tail), create the replacement
+                // active segment BEFORE trimming `current_id`: a kill at any
+                // call inside the repair converges to the exact same two-
+                // segment layout on the next open. When the tail is tolerated
+                // only on the active segment (bad CRC / out-of-order zero
+                // header), trim `current_id` first so a crash never leaves a
+                // closed segment that the bitrot check would refuse.
+                let trimmed_tails = match tail_kind {
+                    TailKind::ClosedTolerated => {
+                        write_magic(&*source.vfs, &next_path, next_magic.bytes())?;
+                        match apply_trims(&*source.vfs, &scan.trims, on_trim) {
+                            Ok(trimmed) => trimmed,
+                            Err(err) => {
+                                // On a transient I/O error in a live process,
+                                // remove the empty replacement segment so the
+                                // directory stays untouched; on a process kill
+                                // this best-effort remove does not run and the
+                                // next open converges to the same 2-segment layout.
+                                let _ = source.vfs.remove_file(&next_path);
+                                return Err(err);
+                            }
+                        }
+                    }
+                    TailKind::ActiveOnly => {
+                        let trimmed = apply_trims(&*source.vfs, &scan.trims, on_trim)?;
+                        write_magic(&*source.vfs, &next_path, next_magic.bytes())?;
+                        trimmed
+                    }
+                };
+                // Always record the trimmed segment in `source.closed` (even
+                // when frameless or with frames `<= checkpoint_lsn`) so a
+                // later `recycle` drops it and never leaves a stray segment.
+                // Leave `bytes_synced: false` so a subsequent `ensure_durable`
+                // still issues `durability_barrier` on the replaced inode
+                // where stronger than `sync_all`.
+                source.closed.push(ClosedSegment {
+                    seg_id: current_id,
+                    high: scan.active_high,
+                    durability: Durability::created(durable, true),
+                });
+                scan.current_bytes = MAGIC.len() as u64;
+                scan.current_commits = 0;
+                let file = open_positioned(&*source.vfs, &next_path, MAGIC.len() as u64)?;
+                (
+                    next_id,
+                    file,
+                    next_magic,
+                    Durability::created(durable, true),
+                    trimmed_tails,
+                )
+            } else {
+                let trimmed_tails = apply_trims(&*source.vfs, &scan.trims, on_trim)?;
+                let file = open_positioned(&*source.vfs, &active_path, scan.current_bytes)?;
+                (
+                    current_id,
+                    file,
+                    scan.current_magic,
+                    // An open cannot know whether the previous process barriered
+                    // the frames it adopts or synced the directory entry, so a
+                    // durable VFS adopts the segment as unsynced and the first
+                    // barrier covers it; a non-durable VFS has no barrier to issue
+                    // (ADR-1011).
+                    Durability::adopted(durable),
+                    trimmed_tails,
+                )
+            };
+
         let state = WalState::Writable(WritableWal {
-            source: WalSource::new(vfs, prefix, std::mem::take(&mut scan.closed)),
-            seg_id: current_id,
+            source,
+            seg_id,
             health: WritableHealth::Active(WritableSegment {
                 file,
-                active_magic: scan.current_magic,
-                // An open cannot know whether the previous process barriered
-                // the frames it adopts or synced the directory entry, so a
-                // durable VFS adopts the segment as unsynced and the first
-                // barrier covers it; a non-durable VFS has no barrier to issue
-                // (ADR-1011).
-                durability: Durability::adopted(durable),
+                active_magic,
+                durability,
             }),
         });
-        let mut wal = Self::from_scan(scan, state, payload_cap);
-        if trimmed_active {
-            wal.rotate_away_from_trimmed_active()?;
-        }
+        let wal = Self::from_scan(scan, state, payload_cap);
         Ok((wal, trimmed_tails))
     }
 
@@ -153,12 +243,20 @@ impl Wal {
         let mut scan = scan_segments(&*vfs, prefix, &ids, checkpoint_lsn, ScanMode::ReadOnly)?;
         let active_path = segment_path(prefix, current_id);
         let _ = vfs.open(&active_path, VfsOpen::read_only())?;
-        let cursor = scan.cursor.take().unwrap_or(WalCursor {
-            lsn: scan.lsn,
-            seg_id: current_id,
-            offset: scan.current_bytes.max(MAGIC.len() as u64),
-            commit_ts: scan.last_commit_ts,
-        });
+        // A follower opened at `checkpoint_lsn` has already loaded the
+        // snapshot through that LSN: never anchor its cursor below the
+        // checkpoint on an older leftover segment, or the first `Idle` would
+        // regress `wal.lsn`.
+        let cursor = scan
+            .cursor
+            .take()
+            .filter(|c| c.lsn >= checkpoint_lsn)
+            .unwrap_or(WalCursor {
+                lsn: scan.lsn,
+                seg_id: current_id,
+                offset: scan.current_bytes.max(MAGIC.len() as u64),
+                commit_ts: scan.last_commit_ts,
+            });
         let state = WalState::ReadOnly(ReadOnlyWal {
             source: WalSource::new(vfs, prefix, std::mem::take(&mut scan.closed)),
             follow_cursor: Some(cursor),
