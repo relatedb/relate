@@ -112,7 +112,7 @@ mod tests {
     fn the_example_covers_every_neo4j_type_token() {
         let seen = property_types(&example_doc());
         let tokens = schema_tokens::<Neo4jType>("Neo4jType");
-        assert_eq!(tokens.len(), 39, "the published vocabulary has 39 tokens");
+        assert_eq!(tokens.len(), 31, "the published vocabulary has 31 tokens");
         for token in &tokens {
             assert!(seen.contains(token), "example does not cover {token}");
         }

@@ -25,7 +25,7 @@ mod write_text;
 /// An ontology edit a refusal case makes.
 type Edit = Box<dyn Fn(&mut Value)>;
 
-const SCHEMA: &str = "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json";
+const SCHEMA: &str = "https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json";
 
 /// A canonical ontology with one mapping list, `default`.
 pub(crate) fn ontology(
@@ -328,7 +328,7 @@ fn the_compile_refuses_what_it_cannot_map() {
         (Box::new(|o| o["extensions"]["data_source_mappings"]["default"][0]["identifying_properties"] = json!([])), "Node 'person' has no mapping key defined"),
         (
             Box::new(|o| o["extensions"]["data_source_mappings"]["default"][0]["identifying_properties"] = json!(["nope"])),
-            "identifying property 'nope' is not mapped",
+            "Mapping key 'nope' is not a property of node 'person'",
         ),
         (
             Box::new(|o| o["nodes"]["person"]["properties"]["id"]["type"] = json!("FLOAT")),

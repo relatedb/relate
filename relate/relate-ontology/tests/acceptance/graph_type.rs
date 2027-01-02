@@ -150,44 +150,19 @@ fn property_type_constraints_fail_loudly_at_apply() {
     assert!(err.to_string().contains("PROPERTY_TYPE"), "{err}");
 }
 
-/// The narrow numerics widen for scalars and lists, and keep their
-/// exact coordinate kinds inside vectors (ADR-0667): each base token
-/// pins its widened `PredefinedKind` and its exact `VectorCoordKind`,
-/// so a converter that widened or dropped a vector's coordinates —
-/// mapping `VECTOR<INTEGER8>` to `Float` coordinates, say — fails the
-/// row.
+/// The vector forms keep their exact coordinate kinds (ADR-0667),
+/// including the 8/16/32-bit integers and `FLOAT32`: each token pins its
+/// exact `VectorCoordKind`, so a converter that widened or dropped a
+/// vector's coordinates — mapping `VECTOR<INTEGER8>` to `Float`
+/// coordinates, say — fails the row.
 #[test]
-fn narrow_numeric_tokens_widen_with_exact_vector_kinds() {
-    for (token, scalar_kind, coord) in [
-        ("FLOAT32", PredefinedKind::Float, VectorCoordKind::Float32),
-        ("INTEGER8", PredefinedKind::Integer, VectorCoordKind::Int8),
-        ("INTEGER16", PredefinedKind::Integer, VectorCoordKind::Int16),
-        ("INTEGER32", PredefinedKind::Integer, VectorCoordKind::Int32),
+fn vector_tokens_keep_exact_coordinate_kinds() {
+    for (token, coord) in [
+        ("FLOAT32", VectorCoordKind::Float32),
+        ("INTEGER8", VectorCoordKind::Int8),
+        ("INTEGER16", VectorCoordKind::Int16),
+        ("INTEGER32", VectorCoordKind::Int32),
     ] {
-        // The scalar and list forms widen to the row's kind.
-        for form in [token.to_owned(), format!("LIST<{token}>")] {
-            let doc = parse_ontology_document(
-                json_doc(&format!(
-                    ",\"nodes\":{{\"N\":{{\"label\":\"N\",\"properties\":{{\"p\":{{\"type\":\"{form}\"}}}}}}}}"
-                ))
-                .as_bytes(),
-            )
-            .unwrap_or_else(|e| panic!("{form} is spec-valid: {e}"));
-            let mapping = to_graph_type_body(&doc).unwrap_or_else(|e| panic!("{form}: {e}"));
-            let declared = match &mapping.body.node_types[0].properties[0].value_type {
-                TypeExpr::Predefined { kind, .. } => *kind,
-                TypeExpr::List { element, .. } => match **element {
-                    TypeExpr::Predefined { kind, .. } => kind,
-                    _ => panic!("{form}: a list of a predefined kind"),
-                },
-                other => panic!("{form}: expected a scalar or list, got {other:?}"),
-            };
-            assert_eq!(declared, scalar_kind, "{form}");
-        }
-
-        // The vector form keeps the exact inner kind (CIP-216) with the
-        // declared dimension — including the 8/16/32-bit element types
-        // that widen as plain scalars.
         let doc = parse_ontology_document(
             json_doc(&format!(
                 ",\"nodes\":{{\"N\":{{\"label\":\"N\",\"properties\":{{\"p\":{{\"type\":\"VECTOR<{token}>\",\"dimension\":3}}}}}}}}"

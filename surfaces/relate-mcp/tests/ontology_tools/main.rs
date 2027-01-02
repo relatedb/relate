@@ -11,7 +11,7 @@ use relate_mcp::{McpServer, McpServerConfig, OntologyToolsMode};
 use serde_json::{json, Value as Json};
 
 pub(crate) const SAMPLE_ONTOLOGY: &str = r#"{
-    "schema": "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
+    "schema": "https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json",
     "id": "movies",
     "version": "1",
     "nodes": {

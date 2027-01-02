@@ -88,23 +88,20 @@ pub(crate) struct Misfit {
 impl TryFrom<Neo4jType> for Declared {
     type Error = String;
 
-    /// The ontology's property type. The narrow numerics read as their
-    /// full width, as the store's graph type widens them; a type the
-    /// codec does not know is refused.
+    /// The ontology's property type; a type the codec does not know is
+    /// refused.
     fn try_from(ty: Neo4jType) -> Result<Self, String> {
         use Neo4jType as T;
         let shape = match ty {
-            T::Any | T::ListAny => Shape::Any,
+            T::Any => Shape::Any,
             T::Boolean => Shape::One(Leaf::Boolean),
             T::ListBoolean => Shape::List(Leaf::Boolean),
             T::String => Shape::One(Leaf::String),
             T::ListString => Shape::List(Leaf::String),
-            T::Integer | T::Integer32 | T::Integer16 | T::Integer8 => Shape::One(Leaf::Integer),
-            T::ListInteger | T::ListInteger32 | T::ListInteger16 | T::ListInteger8 => {
-                Shape::List(Leaf::Integer)
-            }
-            T::Float | T::Float32 => Shape::One(Leaf::Float),
-            T::ListFloat | T::ListFloat32 => Shape::List(Leaf::Float),
+            T::Integer => Shape::One(Leaf::Integer),
+            T::ListInteger => Shape::List(Leaf::Integer),
+            T::Float => Shape::One(Leaf::Float),
+            T::ListFloat => Shape::List(Leaf::Float),
             T::Date => Shape::One(Leaf::Temporal(TemporalKind::Date)),
             T::ListDate => Shape::List(Leaf::Temporal(TemporalKind::Date)),
             T::Duration => Shape::One(Leaf::Temporal(TemporalKind::Duration)),
@@ -125,7 +122,7 @@ impl TryFrom<Neo4jType> for Declared {
             | T::VectorInteger32
             | T::VectorInteger16
             | T::VectorInteger8 => Shape::One(Leaf::Unreadable),
-            T::ListPoint => Shape::List(Leaf::Unreadable),
+            T::ListPoint | T::ListUuid => Shape::List(Leaf::Unreadable),
             other => return Err(format!("declares the unknown type '{other}'")),
         };
         Ok(Self {

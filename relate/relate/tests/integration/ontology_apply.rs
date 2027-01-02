@@ -210,8 +210,8 @@ fn apply_reports_unrepresentable_parts_in_skipped() {
          \"Untyped\":{{\"label\":\"Untyped\",\"properties\":{{\
          \"name\":{{\"type\":\"STRING\"}},\
          \"misc\":{{}},\
-         \"tags\":{{\"type\":\"LIST<ANY>\"}},\
-         \"ids\":{{\"type\":\"LIST<ANY>\",\"must_exist\":true}}}}}},\
+         \"tags\":{{\"type\":\"ANY\"}},\
+         \"ids\":{{\"type\":\"ANY\",\"must_exist\":true}}}}}},\
          \"Blob\":{{\"label\":\"Blob\",\"properties\":{{\
          \"id\":{{\"type\":\"ANY\",\"key\":true}}}}}}}}}}"
     );
@@ -235,17 +235,17 @@ fn apply_reports_unrepresentable_parts_in_skipped() {
         messages,
         [
             "element type Blob has no representable content",
-            "untyped list property Untyped.ids (not representable)",
-            "untyped list property Untyped.tags (not representable)",
             "untyped property Blob.id (not representable)",
+            "untyped property Untyped.ids (not representable)",
             "untyped property Untyped.misc (not representable)",
+            "untyped property Untyped.tags (not representable)",
         ]
     );
     // The structured cells of one report (ADR-0826): the element and
     // property ids and the closed kind, beside the message.
     let tags = report_with_message(
         &skipped,
-        "untyped list property Untyped.tags (not representable)",
+        "untyped property Untyped.tags (not representable)",
     );
     assert_eq!(
         skip_element_and_property(tags),

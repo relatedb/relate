@@ -10,7 +10,7 @@ use crate::OntologyError;
 
 /// One library document, in both syntaxes — the same logical document.
 const LIBRARY_JSON: &str = r#"{
-  "schema": "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
+  "schema": "https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json",
   "version": "1",
   "id": "library",
   "name": "Library",
@@ -36,7 +36,7 @@ const LIBRARY_JSON: &str = r#"{
   }
 }"#;
 
-const LIBRARY_YAML: &str = r#"schema: "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json"
+const LIBRARY_YAML: &str = r#"schema: "https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json"
 version: "1"
 id: library
 name: Library
@@ -74,7 +74,7 @@ relationships:
 /// names `<name>_<label>_<kind>`, the library's spellings), and nothing
 /// else.
 const LIBRARY_CANONICAL: &str = concat!(
-    r#"{"schema":"https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json","#,
+    r#"{"schema":"https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json","#,
     r#""version":"1","id":"library","name":"Library","description":"A small library model","#,
     r#""nodes":{"book":{"labels":{"identifier":"Book"},"properties":{"isbn":{"type":"STRING"}},"#,
     r#""constraints":{"key_book_isbn":{"type":"KEY","properties":["isbn"],"name":"isbn_Book_key"},"#,

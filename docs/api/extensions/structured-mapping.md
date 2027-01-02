@@ -113,12 +113,12 @@ type by lossless steps only:
 
 | Declared | A document value that fits |
 | --- | --- |
-| `FLOAT`, `FLOAT32` | a float, or an integer, read as the float it equals (an integer that no float equals is refused) |
-| `INTEGER`, `INTEGER8` … `INTEGER32` | an integer (the narrow widths read as `INTEGER`, as the graph type widens them) |
+| `FLOAT` | a float, or an integer, read as the float it equals (an integer that no float equals is refused) |
+| `INTEGER` | an integer |
 | `STRING`, `BOOLEAN` | a string; a boolean |
 | `DATE`, `LOCAL DATETIME`, `ZONED DATETIME`, `LOCAL TIME`, `ZONED TIME`, `DURATION` | a string holding the type's ISO-8601 text (`2024-03-01`, `PT15M`), read as the temporal value |
 | `LIST<…>` of any of the above | a list whose every item fits the item type |
-| `ANY`, `LIST<ANY>`, or no declaration | every value, as decoded |
+| `ANY`, or no declaration | every value, as decoded |
 
 A token outside the ontology's type vocabulary refuses the compile. A
 value no step fits refuses the decode, naming the file, the row path,

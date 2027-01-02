@@ -98,7 +98,7 @@ fn vendored_example_document_validates() {
 
     // Every Neo4jType token is pinned by the type-showcase node.
     let showcase = &doc.nodes["type-showcase"];
-    assert_eq!(showcase.properties.len(), 39);
+    assert_eq!(showcase.properties.len(), 31);
 
     // Relationships and `RelationshipTarget` forms, in document order.
     let rel_keys: Vec<&str> = doc.relationships.keys().map(String::as_str).collect();
@@ -171,7 +171,7 @@ fn vendored_schema_is_the_published_2_0_0_schema() {
     assert_eq!(required, ["schema", "version", "id"]);
     assert_eq!(schema["properties"]["version"]["type"], "string");
     let tokens = neo4j_type_tokens();
-    assert_eq!(tokens.len(), 39);
+    assert_eq!(tokens.len(), 31);
     assert_eq!(
         schema["$defs"]["RelationshipTarget"]["required"],
         serde_json::json!([])

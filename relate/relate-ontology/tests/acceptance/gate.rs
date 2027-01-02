@@ -45,12 +45,18 @@ fn the_gate_accepts_the_released_canonical_uris() {
         older_base.to_owned(),
         // A trailing slash after the latest URI's file name.
         format!("{PINNED_SCHEMA_URI}/"),
-        // Surrounding whitespace around the older URI.
-        format!(" {RETIRED_MAIN_URI} "),
     ] {
         parse_ontology_document(json_doc_at(&tolerant, "").as_bytes())
             .unwrap_or_else(|e| panic!("'{tolerant}' is a released version's URI: {e}"));
     }
+
+    // Surrounding whitespace is not tolerated: the published library's
+    // schema-url check refuses it (3.1.0 narrows this spelling).
+    let padded = format!(" {RETIRED_MAIN_URI} ");
+    assert!(
+        parse_ontology_document(json_doc_at(&padded, "").as_bytes()).is_err(),
+        "'{padded}' is refused"
+    );
 }
 
 #[test]

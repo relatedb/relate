@@ -24,7 +24,7 @@ use common::rows::err_text;
 /// canonical form of either is byte-identical).
 const DOC_YAML: &str = "\
 # leading comment, dropped with the free formatting
-schema: https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json
+schema: https://neo4j.com/docs/ontology-graph-spec/3.1.0/schema.json
 id: twin
 version: \"1\"
 name: Twin
@@ -308,6 +308,73 @@ fn six_invalid_target_documents() -> String {
          \"relationships\":{{{}}}}}",
         relationships.join(",")
     )
+}
+
+/// Spec 3.x removed nine property type tokens. `db.ontology.set` refuses
+/// one in a current-stamped document and stores nothing; an
+/// older-stamped document goes through the published library's decode
+/// migration instead, which rewrites the token to its closest remaining
+/// type (`INTEGER32` to `INTEGER`, `FLOAT32` to `FLOAT`, `LIST<ANY>` to
+/// `ANY`) in the stored form.
+#[test]
+fn set_refuses_a_removed_token_and_migrates_an_older_stamped_one() {
+    let db = common::env_seam::open(":memory:", common::ontology::options());
+    let mut conn = db.connect().unwrap();
+    set_doc(&mut conn, DOC_JSON).unwrap();
+    let stored = canonical(DOC_JSON);
+    let doc = |uri: &str, token: &str| {
+        format!(
+            "{{\"schema\":\"{uri}\",\"id\":\"old\",\"version\":\"1\",\"nodes\":{{\"N\":{{\"label\":\"N\",\"properties\":{{\"p\":{{\"type\":\"{token}\"}}}}}}}}}}"
+        )
+    };
+    for token in ["INTEGER32", "FLOAT32", "LIST<ANY>"] {
+        let err = err_text(set_doc(
+            &mut conn,
+            &doc(relate_ontology::PINNED_SCHEMA_URI, token),
+        ));
+        assert!(
+            err.contains("The ontology document failed validation.") && err.contains(token),
+            "{token}: {err}"
+        );
+    }
+    assert_eq!(
+        get_doc(
+            &mut conn,
+            "CALL db.ontology.get('json') YIELD ontology RETURN ontology"
+        ),
+        Value::String(stored.into()),
+        "the refused documents changed nothing"
+    );
+
+    for (token, migrated) in [
+        ("INTEGER32", Some("INTEGER")),
+        ("FLOAT32", Some("FLOAT")),
+        ("LIST<ANY>", None),
+    ] {
+        set_doc(
+            &mut conn,
+            &doc(
+                "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
+                token,
+            ),
+        )
+        .unwrap_or_else(|e| panic!("{token} in a 2.0.0 document: {e}"));
+        let Value::String(text) = get_doc(
+            &mut conn,
+            "CALL db.ontology.get('json') YIELD ontology RETURN ontology",
+        ) else {
+            panic!("the stored ontology is a string");
+        };
+        // `ANY` is the default, so its canonical form omits the member.
+        let want = match migrated {
+            Some(kind) => format!("\"type\":\"{kind}\""),
+            None => "\"p\":{}".to_owned(),
+        };
+        assert!(
+            text.contains(&want),
+            "{token} stored as {migrated:?}: {text}"
+        );
+    }
 }
 
 /// (2b) Unknown members are dropped, not rejected (ADR-0667): a typo'd
