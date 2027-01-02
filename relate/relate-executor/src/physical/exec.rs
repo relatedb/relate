@@ -110,7 +110,15 @@ pub(crate) fn execute_physical_read(
                 &mut matched_rows,
             )?;
             if let Some((site, tick)) = profiling {
-                tick.record_folded_values(Some(matched_rows), plan.return_clause, &rows);
+                if plan.return_clause > 0 {
+                    crate::exec::record_walk_start(crate::metrics::WalkStart::seed_side_forward());
+                }
+                let ladder =
+                    (plan.return_clause > 0).then_some(crate::exec::ladder_facts::LadderFacts {
+                        operator: crate::exec::ladder_facts::MatchOperator::BatchChain,
+                        frontier_decline: None,
+                    });
+                tick.record_folded_values(Some(matched_rows), plan.return_clause, &rows, ladder);
                 site.sink
                     .record_statement_memos(view.construct_memo_record());
             }

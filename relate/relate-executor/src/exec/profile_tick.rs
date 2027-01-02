@@ -180,6 +180,7 @@ impl ProfileTick<'_> {
         head_rows: Option<u64>,
         terminal_clause: usize,
         out_rows: &[Vec<relate_core::Value>],
+        ladder: Option<LadderFacts>,
     ) {
         let count = out_rows.len() as u64;
         let mem = out_rows
@@ -188,10 +189,10 @@ impl ProfileTick<'_> {
             .fold(0u64, |acc, v| acc.saturating_add(v.logical_bytes()));
         let own = DeltaSnapshot::now(self.graph).since(self.start);
         if terminal_clause > 0 {
-            self.record_facts(0, own, head_rows, 0, None);
+            self.record_facts(0, own, head_rows, 0, ladder);
             record_fused_clauses(self.site, 1, terminal_clause, Some(count), mem);
         } else {
-            self.record_facts(0, own, Some(count), mem, None);
+            self.record_facts(0, own, Some(count), mem, ladder);
         }
     }
 
