@@ -16,6 +16,7 @@ Every fixed limit of the engine, with the value it enforces, what it counts, the
 | <a id="fractional-seconds-digits"></a>`fractional-seconds-digits` | 9 digits | `22G03`, runtime | — | — | Most digits a temporal seconds fraction may carry. |
 | <a id="fulltext-group-depth"></a>`fulltext-group-depth` | 64 levels | `42N06`, compile | — | — | Deepest parenthesis nesting in a fulltext query. |
 | <a id="fulltext-query-clauses"></a>`fulltext-query-clauses` | 1 024 clauses | `42N06`, compile | — | — | Most clauses one fulltext query may carry. |
+| <a id="bolt-message-bytes"></a>`bolt-message-bytes` | 16 MiB (16 777 216 bytes) | `42000`, runtime | — | — | Largest Bolt message the server accepts, counted over all its chunks; it refuses a larger one and closes that connection, so split the request. |
 | <a id="bolt-oversize-drain-bytes"></a>`bolt-oversize-drain-bytes` | 32 MiB (33 554 432 bytes) | — | — | — | Most client bytes the Bolt server discards after refusing an oversize message, before it closes the connection. |
 | <a id="bolt-manifest-entries"></a>`bolt-manifest-entries` | 16 elements | — | — | — | Most versions the Bolt manifest handshake offers, before the connection is authenticated. |
 | <a id="bolt-manifest-bytes"></a>`bolt-manifest-bytes` | 102 bytes | — | — | — | Most bytes the pre-auth Bolt manifest exchange reads or writes before the connection closes. |

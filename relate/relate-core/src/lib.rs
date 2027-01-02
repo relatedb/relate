@@ -4,7 +4,7 @@
 /// value Bolt's chunked framing caps a message at and the C ABI's params
 /// builder caps one `put_string` value at (single-sourced so the two
 /// surfaces can never disagree). Fixed constant, no knob (ADR-0514).
-pub const MAX_WIRE_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_WIRE_MESSAGE_BYTES: usize = relate_model::limits::WIRE_MESSAGE_BYTES as usize;
 
 mod arity;
 pub mod atomic64;
