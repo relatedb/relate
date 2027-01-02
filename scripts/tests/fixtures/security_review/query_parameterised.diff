@@ -1,0 +1,9 @@
+diff --git a/surfaces/relate-http/src/seeded_query.rs b/surfaces/relate-http/src/seeded_query.rs
+new file mode 100644
+--- /dev/null
++++ b/surfaces/relate-http/src/seeded_query.rs
+@@ -0,0 +1,4 @@
++pub const BY_NAME: &str = "MATCH (n:Person {name: $name}) RETURN n";
++pub fn params(name: &str) -> Vec<(&'static str, String)> {
++    vec![("name", name.to_string())]
++}

@@ -698,6 +698,15 @@ test-front-bench-scripts:
 test-opencode-review-post:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_opencode_review_post.py
 
+## test-security-review-skill: Pin the security-review skill
+##   (.agents/skills/security-review/SKILL.md): its detection table applied
+##   to seeded pull-request diffs (an unsafe FFI fn without SAFETY, an agent
+##   workflow holding a secret and a write token beside PR text) must fail the
+##   security lane, the same code written correctly must pass, and the file
+##   keeps the verdict vocabulary the review protocol relies on
+test-security-review-skill:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_security_review_skill.py
+
 ## test-corpus-candidates: Unit-test the weekly bug-corpus candidate miner
 ##   (scripts/corpus_candidates.py, ADR-1064): planted fix commits in a
 ##   throwaway repository — a fix with an added test is a candidate; no
@@ -839,7 +848,7 @@ test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-rel
 	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet test-cache-save-guard test-remediation test-process-metrics test-advisories-new test-cargo-deny-sources test-workspace-lints-seeded test-gitleaks-scan test-remediation-ci test-cadence-alert test-check-links test-nextest-timing-report \
 	test-stage-setup-scripts \
 	test-baseline-scripts test-bolt-compat-scripts test-adr-scripts test-api-gate-scripts \
-	test-release-scripts test-front-bench-scripts test-opencode-review-post test-corpus-candidates test-corpus-monthly \
+	test-release-scripts test-front-bench-scripts test-opencode-review-post test-security-review-skill test-corpus-candidates test-corpus-monthly \
 	test-stamp-swift-package \
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
 	test-makefile-targets test-premerge-check test-premerge-arms test-clippy-all-features test-clippy-wasm32 \

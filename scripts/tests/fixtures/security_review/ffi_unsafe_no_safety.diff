@@ -1,0 +1,10 @@
+diff --git a/surfaces/relate-ffi/src/seeded.rs b/surfaces/relate-ffi/src/seeded.rs
+new file mode 100644
+--- /dev/null
++++ b/surfaces/relate-ffi/src/seeded.rs
+@@ -0,0 +1,5 @@
++#[no_mangle]
++pub extern "C" fn relate_seeded_first_byte(p: *const u8, n: usize) -> u8 {
++    let s = unsafe { std::slice::from_raw_parts(p, n) };
++    s[0]
++}
