@@ -190,7 +190,7 @@ fn ordered_answers_match_the_interpreter_across_shapes() {
 }
 
 #[test]
-fn a_residual_that_can_raise_is_not_lowered() {
+fn a_residual_that_can_raise_carries_an_open_guard() {
     let g = items_graph(2);
     let q = "MATCH (n:Item) WHERE n.v = 3 OR n.k = 5 RETURN n.k ORDER BY n.k";
     compile(&g, q).expect("lowers");
@@ -202,6 +202,14 @@ fn a_residual_that_can_raise_is_not_lowered() {
     assert!(
         phys2.open_guard.is_some(),
         "a conjunct that can raise is guarded"
+    );
+    // `(1 / n.v) IN $p` has a raising LHS, so it must NOT be exempted by the
+    // `lhs IN $param` carve-out.
+    let q3 = "MATCH (n:Item) WHERE (1 / n.v) IN $p RETURN n.k ORDER BY n.k LIMIT 2";
+    let phys3 = compile(&g, q3).expect("lowers; the open decides");
+    assert!(
+        phys3.open_guard.is_some(),
+        "IN $param with a raising LHS must carry an open guard"
     );
 }
 

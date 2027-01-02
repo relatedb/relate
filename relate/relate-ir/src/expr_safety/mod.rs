@@ -82,6 +82,21 @@ pub fn cannot_fail_over_node(expr: &Expr, var: &SmallName) -> bool {
     is_literal_expr(expr) || element_var(expr) == Some(var)
 }
 
+/// Whether `expr` is `lhs IN $param` with `lhs` raise-free over `var`: the
+/// only possible failure is a non-list/missing `$param`, which depends on the
+/// bound parameter alone and raises on the first evaluated row (never only on
+/// a row beyond a `LIMIT` page).
+pub fn in_parameter_rhs_only_failure(expr: &Expr, var: &SmallName) -> bool {
+    matches!(
+        expr,
+        Expr::Binary {
+            op: BinaryOp::In,
+            left,
+            right,
+        } if matches!(right.as_ref(), Expr::Parameter(_)) && cannot_fail_over_node(left, var)
+    )
+}
+
 /// Whether `expr` cannot raise on any row whose referenced variables are all
 /// guaranteed live graph elements (nodes or relationships). Appends any
 /// referenced variable other than `primary` into `extra_vars` so the scan

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use relate_core::{Error, NodeId, Result, Value};
-use relate_ir::{where_cannot_fail, BinaryOp, Expr};
+use relate_ir::{in_parameter_rhs_only_failure, where_cannot_fail, Expr};
 use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use crate::eval::bytecode::NodeBytecode;
@@ -877,16 +877,6 @@ pub(crate) struct OpenGuard {
     pub(crate) conjuncts: Box<[Expr]>,
 }
 
-/// `x IN $p`: the classifier cannot raise-prove a parameter operand, but its
-/// failure depends on the bound value alone, so it raises on the first row
-/// evaluated — never only on a row beyond the page.
-fn is_in_parameter(conjunct: &Expr) -> bool {
-    matches!(
-        conjunct,
-        Expr::Binary { op: BinaryOp::In, right, .. } if matches!(right.as_ref(), Expr::Parameter(_))
-    )
-}
-
 impl OpenGuard {
     /// The guard for `conjuncts` over `var`: those not raise-free without a
     /// parameter value are decided at open on the bound parameters, so a
@@ -897,7 +887,9 @@ impl OpenGuard {
         let no_params = BTreeMap::new();
         let pending: Box<[Expr]> = conjuncts
             .iter()
-            .filter(|c| !is_in_parameter(c) && !where_cannot_fail(c, var, &no_params))
+            .filter(|c| {
+                !in_parameter_rhs_only_failure(c, var) && !where_cannot_fail(c, var, &no_params)
+            })
             .map(|c| (*c).clone())
             .collect();
         (!pending.is_empty()).then(|| Self {
