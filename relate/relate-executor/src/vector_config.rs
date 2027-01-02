@@ -775,8 +775,7 @@ fn companion_default(value: Option<&str>) -> bool {
 
 /// The one off-spelling vocabulary every on-by-default engine switch
 /// (`RELATE_VECTOR_COMPANION`, `RELATE_VECTOR_FILTER_FIRST`,
-/// `RELATE_POINT_FILTERED_NEAREST`, `RELATE_INDEX_DISTINCT_COUNT`,
-/// `RELATE_NULLABLE_FIRST_PAGE`) reads: `off`, `0`, `false` or `no`,
+/// `RELATE_POINT_FILTERED_NEAREST`) reads: `off`, `0`, `false` or `no`,
 /// case-insensitive, whitespace tolerated. An absent, empty or unrecognized
 /// value is not a denial — the escape hatches are denials, never opt-ins. It
 /// lives here, beside the first two readers, so a switch added elsewhere

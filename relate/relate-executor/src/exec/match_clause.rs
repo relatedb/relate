@@ -18,7 +18,7 @@ use relate_planner::MatchStrategy;
 
 use crate::ctx::ExecCtx;
 use crate::eval::candidate_passes;
-use crate::exec::{ordered_distinct, ordered_source};
+use crate::exec::ordered_source;
 use crate::frontier_decline::FrontierDeclineReason;
 use crate::metrics::KernelRung;
 use crate::overlay::ExecGraph;
@@ -94,13 +94,6 @@ pub(crate) fn run_match_operator_ladder(
     // walker's per-row pad emits the null-extended row.
     if !optional {
         rows.retain(|row| !binds_a_null_in_any(patterns, row));
-    }
-
-    // ADR-0956: a distinct facet page over an ordered range index reads one
-    // node per key; it claims one narrow shape and so runs ahead of the rungs.
-    let bare = cap.is_none() && fold.is_none();
-    if let Some(run) = ordered_distinct::facet_page(ctx, &rows, clause, bare, projection, suffix)? {
-        return Ok(run);
     }
 
     // ADR-0737 / ADR-0749: partition join candidates once from the planner's strategy

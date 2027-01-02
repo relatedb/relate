@@ -13,7 +13,6 @@ use crate::metrics::PlanMetricsSite;
 use crate::row::Row;
 
 use super::count_stats::count_only_stats_result;
-use super::index_aggregates::index_aggregates_result;
 use super::label_set_groups::label_set_groups_result;
 use super::profile_tick::profile_tick;
 use super::scope::Scope;
@@ -104,7 +103,7 @@ pub(super) fn stats_short_circuit(
         crate::ctx::count_node_reads(1);
         return Ok(Some(answer));
     }
-    index_aggregates_result(ctx, clauses, scope)
+    Ok(None)
 }
 
 /// Run [`stats_short_circuit`] and, when `profile` is attached and the

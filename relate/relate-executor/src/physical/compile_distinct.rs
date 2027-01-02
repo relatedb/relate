@@ -18,10 +18,10 @@ use relate_ir::{rejects_null_property, AggregateKind, Expr, NodePattern, OrderIt
 use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use super::compile::{
-    compile_node_projections, parse_page_bounds, project_and_page, resolved_prop,
-    schema_has_range_index, CompiledResiduals,
+    build_ordered_window, compile_node_projections, parse_page_bounds, project_and_page,
+    resolved_prop, schema_has_range_index, CompiledResiduals,
 };
-use super::plan::{OpenGuard, OrderedWindow, PhysicalAgg, PhysicalExpr, PhysicalOp, PhysicalPlan};
+use super::plan::{OpenGuard, PhysicalAgg, PhysicalExpr, PhysicalOp, PhysicalPlan};
 use crate::eval::bytecode::NodeBytecode;
 use crate::graph::{Extremum, SchemaSnapshot};
 
@@ -76,20 +76,6 @@ fn filters_only_read_prop(
         .iter()
         .all(|(k, v)| k.0 == *key && expr_only_reads_prop(v, var, key))
         && conjuncts.iter().all(|c| expr_only_reads_prop(c, var, key))
-}
-
-fn build_window(
-    var: &SmallName,
-    key: &SmallName,
-    conjuncts: &[&Expr],
-) -> Option<Box<OrderedWindow>> {
-    (!conjuncts.is_empty()).then(|| {
-        Box::new(OrderedWindow {
-            var: var.clone(),
-            key_name: key.clone(),
-            conjuncts: conjuncts.iter().map(|c| (*c).clone()).collect(),
-        })
-    })
 }
 
 /// Whether `order_item` orders by the single projected `var.key` (either via
@@ -185,7 +171,7 @@ pub(super) fn compile_distinct_plan(
             direction,
             out_slot: 0,
             walk: 0,
-            window: build_window(node_var, &key_token.0, &conjuncts),
+            window: build_ordered_window(node_var, &key_token, &entries, &conjuncts),
         });
         let ordered_source = if non_null {
             distinct_arm
@@ -297,7 +283,7 @@ pub(super) fn compile_distinct_count_root(
             direction: Extremum::Min,
             out_slot: 0,
             walk: 0,
-            window: build_window(node_var, &key_token.0, conjuncts),
+            window: build_ordered_window(node_var, &key_token, entries, conjuncts),
         })),
         aggs: Box::new([PhysicalAgg::Count(prop_expr)]),
         slot_count: 1,

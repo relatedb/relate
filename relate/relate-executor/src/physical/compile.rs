@@ -6,7 +6,9 @@ use relate_names::{NamedToken, PropKeyId, SmallName};
 use relate_planner::LogicalPlan;
 
 use super::compile_ordered::{compile_ordered_root, OrderedShape};
-use super::plan::{LookupKey, OpenGuard, PageBound, PhysicalExpr, PhysicalOp, PhysicalPlan};
+use super::plan::{
+    LookupKey, OpenGuard, OrderedWindow, PageBound, PhysicalExpr, PhysicalOp, PhysicalPlan,
+};
 use crate::eval::bytecode::NodeBytecode;
 use crate::eval::ValueScope;
 use crate::graph::{Graph, SchemaSnapshot};
@@ -786,4 +788,38 @@ fn lower_node_expr(expr: &Expr, node_var: Option<&SmallName>) -> PhysicalExpr {
             bindings: slot_bindings(node_var),
         },
     }
+}
+
+/// Build an [`OrderedWindow`] from both `WHERE` conjuncts and inline/folded
+/// pattern property entries on `key`, so equality predicates folded by the
+/// planner into `node.properties` (`WHERE n.k = 45` or `(n:L {k: 45})`) seed
+/// the ordered index walk at the exact boundary bucket.
+pub(super) fn build_ordered_window(
+    var: &SmallName,
+    key: &NamedToken<PropKeyId>,
+    entries: &[(NamedToken<PropKeyId>, &Expr)],
+    conjuncts: &[&Expr],
+) -> Option<Box<OrderedWindow>> {
+    let mut all: Vec<Expr> = Vec::with_capacity(conjuncts.len() + entries.len());
+    for (prop, val) in entries {
+        if prop.0 == key.0 {
+            all.push(Expr::Binary {
+                op: BinaryOp::Eq,
+                left: Box::new(Expr::Property {
+                    expr: Box::new(Expr::Variable(var.clone())),
+                    key: prop.0.clone(),
+                    key_id: prop.1,
+                }),
+                right: Box::new((*val).clone()),
+            });
+        }
+    }
+    all.extend(conjuncts.iter().map(|c| (*c).clone()));
+    (!all.is_empty()).then(|| {
+        Box::new(OrderedWindow {
+            var: var.clone(),
+            key_name: key.0.clone(),
+            conjuncts: all.into_boxed_slice(),
+        })
+    })
 }

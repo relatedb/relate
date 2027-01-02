@@ -190,8 +190,12 @@ impl Connection {
             stamps,
             has_absent_tokens,
         };
-        let plan =
-            crate::plan_coherence::AdmittedPlan::new(std::sync::Arc::new(logical), coherence);
+        let physical = self.compile_physical(&read, &logical);
+        let plan = crate::plan_coherence::AdmittedPlan::with_physical(
+            std::sync::Arc::new(logical),
+            coherence,
+            physical,
+        );
         Ok((plan, stamp))
     }
 

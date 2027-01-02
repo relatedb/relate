@@ -567,19 +567,31 @@ fn ordered_index_scan(
         ));
     };
     view.base().record_walk_read(&walk);
+    // Start with a small chunk so tight `LIMIT` pages over tied buckets never
+    // validate a full `BATCH_ROWS` slice, ramping up to `BATCH_ROWS` for wide
+    // scans. Count exact consumed IDs (matching `scan_nodes`).
+    let mut chunk_cap = 16usize.min(BATCH_ROWS);
     while let Some(ids) = view
         .base()
-        .next_ordered_chunk_at(&mut walk, BATCH_ROWS)
+        .next_ordered_chunk_at(&mut walk, chunk_cap)
         .into_next()?
     {
         view.cancel_tick()?;
-        crate::ctx::count_node_reads(ids.len() as u64);
+        let mut touched = 0u64;
+        let mut stopped = false;
         for id in ids {
+            touched += 1;
             frame[out_slot as usize] = SlotValue::Node(id);
             if matches!(on_slot(frame)?, BatchFlow::Stop) {
-                return Ok(BatchFlow::Stop);
+                stopped = true;
+                break;
             }
         }
+        crate::ctx::count_node_reads(touched);
+        if stopped {
+            return Ok(BatchFlow::Stop);
+        }
+        chunk_cap = chunk_cap.saturating_mul(4).min(BATCH_ROWS);
     }
     Ok(BatchFlow::Continue)
 }

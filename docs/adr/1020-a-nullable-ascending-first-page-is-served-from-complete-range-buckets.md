@@ -113,3 +113,10 @@ from its lowest key, subject to the following rules:
 - Memory consumption is strictly bounded by 2 KB (at most 256 `NodeId`s).
 - The diagnostic switch `RELATE_NULLABLE_FIRST_PAGE` provides an immediate
   operational escape hatch and bisection tool.
+
+## Later references
+
+[ADR-1083](./1083-ordered-index-access-through-planner-chosen-physical-operators.md)
+retires the `nullable_prefix` / `FirstPage` interpreter rung (and the
+`RELATE_NULLABLE_FIRST_PAGE` switch) in favor of `PhysicalOp::Concat` over
+`PhysicalOp::OrderedIndexScan` and a lazy `PhysicalOp::NodeScan` null-tail arm.

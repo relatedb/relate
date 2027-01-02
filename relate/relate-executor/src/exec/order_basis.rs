@@ -46,8 +46,6 @@ pub(crate) enum OrderBasis {
         var: SmallName,
         key: SmallName,
         direction: Extremum,
-        /// A small ascending first page, eligible for a non-null prefix proof.
-        first_page: Option<Box<Expr>>,
     },
 }
 
@@ -60,32 +58,6 @@ impl OrderBasis {
             | OrderBasis::Property { var, .. } => var,
         }
     }
-}
-
-/// Recognize a single ungrouped scalar `min(id(var))` or `max(id(var))`
-/// projection item, returning the corresponding `OrderBasis::Id` so an
-/// id-ordered walk can stop after the first visible entity.
-pub(crate) fn single_id_extremum(items: &[Projection]) -> Option<OrderBasis> {
-    let [item] = items else {
-        return None;
-    };
-    let Expr::Function { name, args, .. } = &item.expr else {
-        return None;
-    };
-    let direction = match name.with_str(relate_ir::classify_aggregate)? {
-        relate_ir::AggregateKind::Min => Extremum::Min,
-        relate_ir::AggregateKind::Max => Extremum::Max,
-        _ => return None,
-    };
-    let [arg] = args.as_slice() else {
-        return None;
-    };
-    let var = id_call_variable(arg)?.clone();
-    Some(OrderBasis::Id {
-        var,
-        direction,
-        extra_vars: Vec::new(),
-    })
 }
 
 /// A distance alias, optionally accompanied by direct properties of the
@@ -264,7 +236,6 @@ fn property_basis_of(
             var: var.clone(),
             key: key.clone(),
             direction,
-            first_page: None,
         }
     })
 }

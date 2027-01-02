@@ -306,13 +306,8 @@ pub(super) fn compile_agg_plan(
     //     compose `OrderedIndexScan -> residual -> SlotLimit(1) -> Aggregate`.
     if let [single] = folds.as_slice() {
         if let Some(dir) = single.extremum() {
-            let window = (!conjuncts.is_empty()).then(|| {
-                Box::new(OrderedWindow {
-                    var: node_var.clone(),
-                    key_name: key_token.0.clone(),
-                    conjuncts: conjuncts.iter().map(|c| (*c).clone()).collect(),
-                })
-            });
+            let window =
+                super::compile::build_ordered_window(node_var, &key_token, &entries, &conjuncts);
             let preferred = PhysicalOp::Aggregate {
                 input: Box::new(PhysicalOp::SlotLimit {
                     input: Box::new(residual.apply(PhysicalOp::OrderedIndexScan {

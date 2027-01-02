@@ -102,3 +102,8 @@ extending the extremum read to grouped statements without a scan.
 extends recognition to strip redundant `n.p IS NOT NULL` guards when all
 folds are `min`/`max` or `count(DISTINCT n.p)`, and adds low-cardinality
 `count(DISTINCT n.p)` from live range index keys (`Shape::DistinctCount`).
+
+[ADR-1083](./1083-ordered-index-access-through-planner-chosen-physical-operators.md)
+retires the `exec/index_aggregates.rs` dispatch shortcut in favor of the
+planner-chosen `PhysicalOp::IndexFolds`, `PhysicalOp::IndexGroupCount`, and
+`PhysicalOp::DistinctKeyScan` physical operators.
