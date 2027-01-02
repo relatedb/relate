@@ -63,7 +63,11 @@ rustc-hash = { workspace = true }
 # the same shape the experiment crate measured. The mmap open path is
 # the experiment crate's own (its VFS prototype), never this crate's —
 # no memmap2 here. Optional: the vortex-store feature alone turns it on.
-vortex = { version = "0.95", default-features = false, features = ["files"], optional = true }
+# `smol` is named explicitly: since 0.99 `vortex::io::runtime::current` (the
+# store's `CurrentThreadRuntime`) exists only behind it, and the default
+# feature set that carried it is off here. smol, async-fs and
+# crossbeam-channel are already in the lock file.
+vortex = { version = "0.99", default-features = false, features = ["files", "smol"], optional = true }
 xxhash-rust = { workspace = true }
 # ADR-0549: the POINT index's R*-tree backend.
 rstar = { workspace = true }
