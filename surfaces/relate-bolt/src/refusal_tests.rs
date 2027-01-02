@@ -89,22 +89,38 @@ fn a_parameter_nested_exactly_to_the_cap_is_echoed_back_on_the_fast_path() {
 }
 
 #[test]
-fn a_vector_at_the_cap_adds_no_level_beyond_its_container() {
-    // A vector is a leaf in the engine's depth rule and one string on the
-    // wire: a list nested to the cap holding a vector is accepted, so a
-    // vector counts exactly as the scalar it replaces. A representation
-    // that gives it a structure level of its own must count that level here.
-    let mut client = connected_client();
-    crate::testutil::send_run(
-        &mut client,
-        &format!(
-            "RETURN reduce(l = [vector([1.0, 2.0], 2, FLOAT32)], i IN range(1, {}) | [l]) AS v",
-            VALUE_LEVELS - 1
-        ),
-    );
+fn a_vector_counts_one_level_for_its_list_like_any_list() {
+    // A 4.4 or 5.4 vector is the list of its coordinates on the wire, a
+    // container that counts one nesting level like any list (the 6.0 `0x56`
+    // structure counts one too): a vector in a list nested one level short
+    // of the cap is accepted, one level deeper is refused by the shared
+    // limit.
+    let send = |levels: usize| {
+        let mut client = connected_client();
+        crate::testutil::send_run(
+            &mut client,
+            &format!(
+                "RETURN reduce(l = [vector([1.0, 2.0], 2, FLOAT32)], i IN range(1, {levels}) | [l]) AS v"
+            ),
+        );
+        client
+    };
+    let mut client = send(VALUE_LEVELS - 2);
     success_map(read_msg(&mut client));
     let (records, _) = crate::testutil::drain_all(&mut client, Message::Pull);
     assert_eq!(records.len(), 1);
+    let mut client = send(VALUE_LEVELS - 1);
+    success_map(read_msg(&mut client));
+    crate::testutil::send_pull(
+        &mut client,
+        Message::Pull,
+        vec![("n", crate::packstream::Pack::Int(-1))],
+    );
+    let failure = failure_map(read_msg(&mut client));
+    assert!(
+        field(&failure, "message").ends_with(crate::packstream::NESTING_LIMIT_EXCEEDED_TEXT),
+        "the result-side nesting refusal"
+    );
 }
 
 #[test]

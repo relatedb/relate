@@ -390,9 +390,10 @@ fn structures_apply_at_any_depth_and_vectors_stay_strings() {
         )])
     );
     let vector = eval("vector([1.0, 2.0], 2, FLOAT32)");
-    assert!(
-        matches!(encode(&vector, Dialect::plain_44()), Pack::String(_)),
-        "a vector result keeps its string encoding"
+    assert_eq!(
+        encode(&vector, Dialect::plain_44()),
+        Pack::List(vec![Pack::Float(1.0), Pack::Float(2.0)]),
+        "a pre-6.0 vector result is the list of its coordinates"
     );
 }
 
