@@ -127,20 +127,42 @@ fn write_generation(
     ))
 }
 
-/// Tracks whether the lazy empty anchor `manifest.json` needs to be published
-/// (when `prev.is_none()`) and ensures it is written to disk before any shard
-/// or ontology object is created.
+/// What `AnchorState::ensure` must establish in the root directory before
+/// the first shard or ontology object of a generation is created.
+#[derive(Clone, Copy)]
+enum AnchorMode {
+    /// No manifest exists yet: publish an empty anchor `manifest.json` and
+    /// sync the root directory.
+    PublishEmpty,
+    /// A manifest exists on disk, possibly from a previous process that died
+    /// between renaming `manifest.json` and syncing the root directory: sync
+    /// the root directory so no new part can become durable without a
+    /// durable manifest.
+    SyncExisting,
+    /// Test-only no-op.
+    #[cfg(test)]
+    Noop,
+}
+
+/// Tracks whether the root directory needs an anchor `manifest.json`
+/// published (`prev.is_none()`) or an adopted `manifest.json`'s directory
+/// entry synced (`prev.is_some()`), and ensures that barrier holds before
+/// any shard or ontology object is created.
 pub(crate) struct AnchorState {
-    needed: bool,
-    published: std::sync::atomic::AtomicBool,
+    mode: AnchorMode,
+    ensured: std::sync::atomic::AtomicBool,
     lock: std::sync::Mutex<()>,
 }
 
 impl AnchorState {
     pub(super) fn new(prev: Option<&Manifest>) -> Self {
         Self {
-            needed: prev.is_none(),
-            published: std::sync::atomic::AtomicBool::new(false),
+            mode: if prev.is_none() {
+                AnchorMode::PublishEmpty
+            } else {
+                AnchorMode::SyncExisting
+            },
+            ensured: std::sync::atomic::AtomicBool::new(false),
             lock: std::sync::Mutex::new(()),
         }
     }
@@ -148,31 +170,37 @@ impl AnchorState {
     #[cfg(test)]
     pub(super) fn noop() -> Self {
         Self {
-            needed: false,
-            published: std::sync::atomic::AtomicBool::new(false),
+            mode: AnchorMode::Noop,
+            ensured: std::sync::atomic::AtomicBool::new(true),
             lock: std::sync::Mutex::new(()),
         }
     }
 
     pub(super) fn ensure(&self, target: &StoreTarget) -> Result<()> {
-        if !self.needed || self.published.load(std::sync::atomic::Ordering::Acquire) {
+        if self.ensured.load(std::sync::atomic::Ordering::Acquire) {
             return Ok(());
         }
         let _guard = self
             .lock
             .lock()
             .map_err(|_| Error::storage("anchor lock poisoned"))?;
-        if self.published.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.ensured.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
-        publish_anchor_manifest(target)?;
-        self.published
+        match self.mode {
+            AnchorMode::PublishEmpty => publish_anchor_manifest(target)?,
+            AnchorMode::SyncExisting => ensure_manifest_dir_synced(target)?,
+            #[cfg(test)]
+            AnchorMode::Noop => {}
+        }
+        self.ensured
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
     }
 
     pub(super) fn was_published(&self) -> bool {
-        self.published.load(std::sync::atomic::Ordering::Acquire)
+        matches!(self.mode, AnchorMode::PublishEmpty)
+            && self.ensured.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 

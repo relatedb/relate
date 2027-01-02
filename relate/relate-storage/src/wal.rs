@@ -439,7 +439,7 @@ impl Wal {
         mut apply: impl FnMut(WalRecord) -> Result<()>,
     ) -> Result<()> {
         let source = self.state.source()?;
-        scan_dir(&*source.vfs, &source.prefix, from_lsn, &mut apply)
+        scan_dir_contiguous(&*source.vfs, &source.prefix, from_lsn, &mut apply)
     }
 
     /// Records with `lsn > from_lsn`, at most `limit`.

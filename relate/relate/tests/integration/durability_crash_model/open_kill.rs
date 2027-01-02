@@ -24,8 +24,7 @@
 //! open of a copy of the same image exactly (the fixpoint property); the rows
 //! must also be a prefix of the commits attempted when the image was taken,
 //! ending on a commit boundary. The WAL directory is compared with the clean
-//! open's listing: the two known defects the Database's open reaches are
-//! pinned in `open_kill_pins`.
+//! open's listing: both segment count and exact listing must match (zero litter).
 //!
 //! # EverySecond
 //!
@@ -42,7 +41,7 @@ use relate_test_support::crash_vfs::{
     RefusedCall,
 };
 
-use super::open_kill_pins::{decide_open, decide_open_outcome, OpenOutcome, OpenVerdict};
+use super::open_kill_pins::{decide_open, decide_open_outcome, OpenOutcome};
 use super::oracle::{self, Check, Source, Violation};
 use super::settle::codec;
 use super::sut::open_rows;
@@ -140,10 +139,7 @@ pub(super) struct OpenKillRun {
     /// disk an earlier open already repaired.
     pub(super) settled_calls: usize,
     pub(super) clean_rows: Vec<i64>,
-    pub(super) after_rows: Vec<i64>,
-    pub(super) clean_wal: Vec<String>,
-    pub(super) after_wal: Vec<String>,
-    pub(super) verdict: Result<OpenVerdict, Failure>,
+    pub(super) verdict: Result<(), Failure>,
     /// The twin the kill ran on, and the `Database` of its second open.
     pub(super) twin: Arc<CrashVfs>,
     pub(super) db: Option<Database>,
@@ -273,16 +269,13 @@ pub(super) fn run_killed_open(
     if oracle == OpenOracle::LosesLastRow {
         expected.pop();
     }
-    let verdict = judge_open(pre, died, &expected, &after_rows, &after_wal, &clean.wal);
+    let verdict = judge_open(pre, &expected, &after_rows, &after_wal, &clean.wal);
     Ok(OpenKillRun {
         fired: died,
         swallowed_cleanup: swallowed.then(|| killed_call.clone()).flatten(),
         open_calls: clean.calls,
         settled_calls: settled.calls,
         clean_rows: clean.rows,
-        after_rows,
-        clean_wal: clean.wal,
-        after_wal,
         verdict,
         twin,
         db: Some(db),
@@ -290,16 +283,15 @@ pub(super) fn run_killed_open(
 }
 
 /// The open after a kill must hold `expected` rows exactly, a prefix of the
-/// attempted commits on a commit boundary, and the WAL files a clean open
-/// leaves, up to the two pinned defects.
+/// attempted commits on a commit boundary, and the exact WAL files a clean open
+/// leaves.
 fn judge_open(
     pre: &PreRepair,
-    fired: bool,
     expected: &[i64],
     after_rows: &[i64],
     after_wal: &[String],
     clean_wal: &[String],
-) -> Result<OpenVerdict, Failure> {
+) -> Result<(), Failure> {
     let attempted = oracle::Expect {
         attempted: &pre.attempted,
         bounds: &pre.bounds,
@@ -315,7 +307,7 @@ fn judge_open(
             ),
         ));
     }
-    decide_open(fired, after_wal, clean_wal).map_err(|d| (Check::KilledOpenDiffers, d))
+    decide_open(after_wal, clean_wal).map_err(|d| (Check::KilledOpenDiffers, d))
 }
 
 /// The kill-inside-the-open tally of one run (or of a whole census).
@@ -345,9 +337,6 @@ pub(super) struct OpenKills {
     pub(super) beyond_bound: usize,
     /// Kills that hit a best-effort temporary-file removal the open swallowed.
     pub(super) swallowed_cleanups: usize,
-    /// Permitted-and-counted occurrences of each pinned defect.
-    pub(super) layout_pins: usize,
-    pub(super) litter_pins: usize,
 }
 
 fn bump(counts: &mut Vec<usize>, index: usize, by: usize) {
@@ -373,10 +362,6 @@ impl OpenKills {
             self.fired_repairing += usize::from(run.repairing());
             self.swallowed_cleanups += usize::from(run.swallowed_cleanup.is_some());
         }
-        if let Ok(verdict) = &run.verdict {
-            self.layout_pins += usize::from(verdict.layout.is_pinned());
-            self.litter_pins += usize::from(verdict.litter.is_pinned());
-        }
     }
 
     /// Fired kills at a budget `n >= 1`.
@@ -399,8 +384,6 @@ impl OpenKills {
         self.max_open_calls = self.max_open_calls.max(other.max_open_calls);
         self.beyond_bound += other.beyond_bound;
         self.swallowed_cleanups += other.swallowed_cleanups;
-        self.layout_pins += other.layout_pins;
-        self.litter_pins += other.litter_pins;
     }
 }
 

@@ -40,7 +40,6 @@
 mod proptest_support;
 mod wal_open_kill;
 
-use proptest_support::follow_model::PinnedDefect;
 use proptest_support::wal_model::ModelFlaw;
 use proptest_support::wal_sut::WalStateMachineTest;
 
@@ -387,14 +386,6 @@ fn replay(
     sut
 }
 
-/// A pinned defect's control fails with the permission's own removal cue when
-/// the sequence no longer drives the defect.
-fn require_pinned(defect: PinnedDefect, hits: usize) {
-    if let Err(fixed) = defect.still_reproduces(hits) {
-        panic!("{fixed}");
-    }
-}
-
 /// A backlog past the bound needs more than one poll: with the follower open
 /// before 1100 commits, the next follow is handed [1024, 76], not one batch.
 #[test]
@@ -450,14 +441,11 @@ fn a_gap_comes_only_from_a_recycle_the_follower_had_not_consumed() {
     );
 }
 
-/// The pinned defect: a kill that tears a segment's first frame leaves a
-/// frameless leftover the follower can rest in; after a checkpoint recycles
-/// the records it had not consumed, `poll_follow` answers `Idle` where a `Gap`
-/// is owed (`follow_walk` skips its lost-records test while the cursor's
-/// segment exists). Red with "no longer reproduces" once the engine yields the
-/// `Gap`: remove the short-idle permission in `follow_model.rs` and this test.
+/// Regression (REL8-4326): a kill that tears a segment's first frame leaves a
+/// frameless leftover; after a checkpoint recycles the records the follower had
+/// not consumed, `poll_follow` yields `Gap` rather than a short `Idle`.
 #[test]
-fn a_short_idle_pins_the_recycled_leftover_defect() {
+fn a_follower_yields_a_gap_over_a_recycled_leftover_segment() {
     use proptest_support::wal_model::KilledStep;
     use proptest_support::wal_model::WalTransition::{
         AppendCommit, Checkpoint, Follow, Killed, Rotate,
@@ -478,20 +466,16 @@ fn a_short_idle_pins_the_recycled_leftover_defect() {
         Follow,
     ]);
     assert_eq!(
-        sut.follower.short_idles() + sut.follower.gaps(),
+        sut.follower.gaps(),
         1,
-        "the follower must be told, by a Gap or the pinned short Idle"
+        "the follower must be handed a Gap over the recycled leftover segment"
     );
-    require_pinned(PinnedDefect::ShortIdle, sut.follower.short_idles());
 }
 
-/// The second pinned defect: a follower opened over the same leftover starts
-/// at the checkpoint LSN with its cursor below it, and the first `Idle` poll
-/// commits the lower LSN. Red with "no longer reproduces" once the engine
-/// keeps the committed LSN: remove the regression permission in
-/// `follow_model.rs` and this test.
+/// Regression (REL8-4326): a follower opened over a leftover segment keeps its
+/// committed LSN at the writer's tip across `Idle` polls.
 #[test]
-fn a_follower_lsn_regression_pins_the_leftover_defect() {
+fn a_follower_does_not_regress_lsn_over_a_leftover_segment() {
     use proptest_support::wal_model::KilledStep;
     use proptest_support::wal_model::WalTransition::{AppendCommit, Checkpoint, Follow, Killed};
 
@@ -502,20 +486,17 @@ fn a_follower_lsn_regression_pins_the_leftover_defect() {
         Checkpoint,
         Follow,
     ]);
-    require_pinned(PinnedDefect::LsnRegression, sut.follower.lsn_regressions());
-    assert_eq!(sut.follower.lsn_regressions(), 1);
+    assert_eq!(sut.follower.gaps(), 0);
 }
 
-/// The third pinned defect: after a kill the walk restarts at the leftover
-/// segment and `poll_follow` returns a storage error where a `Gap` or `Idle`
-/// is owed. Red with "no longer reproduces" once the engine answers: remove
-/// the poll-error permission in `follow_model.rs` and this test.
+/// Regression (REL8-4326): after a killed checkpoint and a killed append,
+/// `poll_follow` succeeds with zero poll errors across subsequent checkpoints.
 #[test]
-fn a_follower_poll_error_pins_the_leftover_defect() {
+fn a_follower_does_not_error_on_poll_over_a_leftover_segment() {
     use proptest_support::wal_model::KilledStep;
     use proptest_support::wal_model::WalTransition::{AppendCommit, Checkpoint, Follow, Killed};
 
-    let sut = replay(vec![
+    replay(vec![
         AppendCommit(vec![]),
         Killed(KilledStep::Checkpoint, 4),
         Killed(KilledStep::Append(vec![]), 1),
@@ -523,8 +504,6 @@ fn a_follower_poll_error_pins_the_leftover_defect() {
         Checkpoint,
         Follow,
     ]);
-    require_pinned(PinnedDefect::PollError, sut.follower.poll_errors());
-    assert_eq!(sut.follower.poll_errors(), 1);
 }
 
 /// The follower's cursor and continuity survive a writer reload.
@@ -639,88 +618,6 @@ mod follow_check_controls {
         let torn =
             check_follow_batches(&expected, &batches, &[cursor(3, 1, 99)], None).unwrap_err();
         assert!(torn.contains("disagrees with its batch"), "{torn}");
-    }
-}
-
-mod pinned_defect_controls {
-    //! The three permissions are narrow, and each goes red the moment the
-    //! engine stops showing its defect.
-
-    use super::proptest_support::follow_model::{
-        permits_lsn_regression, permits_poll_error, permits_short_idle, Leftover, PinnedDefect,
-    };
-    use super::proptest_support::wal_model::KillHistory;
-
-    const FIXED: &str =
-        "no longer reproduces: the engine defect is fixed, remove this permission (REL8-4326)";
-    const POLL_ERROR: &str = "storage error: non-increasing or unsupported WAL commit timestamp";
-
-    #[test]
-    fn a_fixed_engine_turns_each_pin_red_with_the_removal_cue() {
-        for defect in [
-            PinnedDefect::ShortIdle,
-            PinnedDefect::LsnRegression,
-            PinnedDefect::PollError,
-        ] {
-            let message = defect.still_reproduces(0).unwrap_err();
-            assert!(message.contains(FIXED), "{defect:?}: {message}");
-            assert_eq!(defect.still_reproduces(1), Ok(()));
-        }
-    }
-
-    #[test]
-    fn the_leftover_is_recognised_only_after_a_kill_with_a_recycled_record_on_disk() {
-        let recognise = Leftover::recognise;
-        assert_eq!(
-            recognise(KillHistory::Killed, 2, 2, Some(1)),
-            Leftover::Recognised
-        );
-        assert_eq!(
-            recognise(KillHistory::Killed, 2, 2, None),
-            Leftover::Recognised,
-            "a frameless leftover"
-        );
-        assert_eq!(
-            recognise(KillHistory::NoKill, 2, 2, Some(1)),
-            Leftover::Absent
-        );
-        assert_eq!(recognise(KillHistory::Killed, 2, 1, None), Leftover::Absent);
-        assert_eq!(
-            recognise(KillHistory::Killed, 2, 2, Some(3)),
-            Leftover::Absent,
-            "nothing at or below the recycled LSN remains"
-        );
-        assert_eq!(
-            recognise(KillHistory::Killed, 0, 2, Some(1)),
-            Leftover::Absent,
-            "no recycle has run"
-        );
-    }
-
-    #[test]
-    fn a_short_idle_without_the_leftover_is_rejected() {
-        assert!(permits_short_idle(Leftover::Recognised, 1, 2, 2, 0, 1));
-        assert!(!permits_short_idle(Leftover::Absent, 1, 2, 2, 0, 1));
-        // The recognised leftover alone is not enough: the shape must hold.
-        assert!(!permits_short_idle(Leftover::Recognised, 2, 2, 2, 0, 1));
-        assert!(!permits_short_idle(Leftover::Recognised, 1, 2, 3, 0, 1));
-        assert!(!permits_short_idle(Leftover::Recognised, 1, 2, 2, 1, 1));
-    }
-
-    #[test]
-    fn an_lsn_regression_without_the_leftover_is_rejected() {
-        assert_eq!(permits_lsn_regression(Leftover::Recognised, 1, 2), Ok(()));
-        let refusal = permits_lsn_regression(Leftover::Absent, 1, 2).unwrap_err();
-        assert!(refusal.contains("REL8-4326"), "{refusal}");
-        assert!(permits_lsn_regression(Leftover::Recognised, 2, 2).is_err());
-    }
-
-    #[test]
-    fn a_poll_error_without_the_leftover_is_rejected() {
-        assert_eq!(permits_poll_error(Leftover::Recognised, POLL_ERROR), Ok(()));
-        let refusal = permits_poll_error(Leftover::Absent, POLL_ERROR).unwrap_err();
-        assert!(refusal.contains("REL8-4326"), "{refusal}");
-        assert!(permits_poll_error(Leftover::Recognised, "storage error: disk full").is_err());
     }
 }
 

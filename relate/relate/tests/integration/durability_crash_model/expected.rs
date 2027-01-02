@@ -98,18 +98,6 @@ impl DbExpectedFailure {
     }
 }
 
-fn is_write(step: &Step) -> bool {
-    matches!(step, Step::Commit | Step::CommitBatch(_) | Step::Checkpoint)
-}
-
-/// Whether a step satisfying `first` is followed by a commit or a checkpoint.
-fn then_writes(steps: &[Step], first: fn(&Step) -> bool) -> bool {
-    steps
-        .iter()
-        .position(first)
-        .is_some_and(|at| steps[at + 1..].iter().any(is_write))
-}
-
 /// Whether a killed checkpoint is followed by a power cut.
 fn killed_checkpoint_then_cut(steps: &[Step]) -> bool {
     steps.iter().position(checkpoint_kill).is_some_and(|at| {
@@ -123,69 +111,68 @@ fn checkpoint_kill(step: &Step) -> bool {
     matches!(step, Step::KillInCheckpoint { .. })
 }
 
-/// The engine's error text of the REL8-4151 cut route: a manifest the open
-/// cannot find beside a snapshot object it names.
+/// The engine's error text of the retired REL8-4151 cut route: a manifest the
+/// open cannot find beside a snapshot object it names.
 const CUT_DETAIL: &str = "manifest.json is missing but snapshot object";
 
 /// The confirmed defects. The list may only shrink.
-pub const DB_EXPECTED_FAILURES: [DbExpectedFailure; 1] = [
-    DbExpectedFailure {
-        ticket: "REL8-4151",
-        summary: "a checkpoint killed between its manifest rename and the directory sync leaves a rename the next \
-                  process treats as durable: the following checkpoint publishes parts before the manifest entry is \
-                  durable, so a power cut that keeps the part but not the rename leaves a store that refuses to open",
-        modes: &[Mode::Full, Mode::EverySecond, Mode::Snapshot],
-        check: Check::OpenFailed,
-        sources: &[Source::LastStep],
-        // The same open error, reached through a power cut right after a
-        // second killed checkpoint (REL8-4151): one deterministic witness per disk mode where it reproduces.
-        cut: Some(CutRoute {
-            detail: CUT_DETAIL,
-            enabled_by: |steps| killed_checkpoint_then_cut(steps),
-            witnesses: &[
-                (
-                    Mode::Full,
-                    &[
-                        Step::Commit,
-                        Step::KillInCheckpoint { after: 1 },
-                        Step::KillInCheckpoint { after: 4 },
-                        Step::KillInCheckpoint { after: 4 },
-                        Step::PowerCut {
-                            policy: Policy::Strict,
-                        },
-                    ],
-                ),
-                (
-                    Mode::EverySecond,
-                    &[
-                        Step::Commit,
-                        Step::KillInCommit { after: 1 },
-                        Step::KillInCheckpoint { after: 4 },
-                        Step::KillInCheckpoint { after: 4 },
-                        Step::PowerCut {
-                            policy: Policy::Strict,
-                        },
-                    ],
-                ),
-                (
-                    Mode::Snapshot,
-                    &[
-                        Step::KillInCheckpoint { after: 4 },
-                        Step::Commit,
-                        Step::KillInCheckpoint { after: 5 },
-                        Step::PowerCut {
-                            policy: Policy::Kill,
-                        },
-                    ],
-                ),
-            ],
-        }),
-        enabled_by: |steps| then_writes(steps, checkpoint_kill),
-        witnesses: &[],
-        rename_witnesses: &[Mode::Snapshot, Mode::Full],
-        parquet_only: true,
-    },
-];
+pub const DB_EXPECTED_FAILURES: [DbExpectedFailure; 0] = [];
+
+/// The retired manifest-rename defect (REL8-4151): both the LastStep
+/// witnesses (killed right after the checkpoint's first manifest rename) and
+/// the CutRoute witnesses (a second killed checkpoint followed by a power cut)
+/// now run clean across all modes.
+#[test]
+fn the_retired_manifest_rename_witnesses_run_clean() {
+    for mode in [Mode::Snapshot, Mode::Full] {
+        let after = super::first_manifest_rename_calls(mode);
+        let steps = [Step::Commit, Step::KillInCheckpoint { after }, Step::Commit];
+        if let Err(violation) = super::run_deep(mode, &steps) {
+            panic!("{mode:?} {}: {}", super::literal(&steps), violation.detail);
+        }
+    }
+    for (mode, steps) in [
+        (
+            Mode::Full,
+            &[
+                Step::Commit,
+                Step::KillInCheckpoint { after: 1 },
+                Step::KillInCheckpoint { after: 4 },
+                Step::KillInCheckpoint { after: 4 },
+                Step::PowerCut {
+                    policy: Policy::Strict,
+                },
+            ][..],
+        ),
+        (
+            Mode::EverySecond,
+            &[
+                Step::Commit,
+                Step::KillInCommit { after: 1 },
+                Step::KillInCheckpoint { after: 4 },
+                Step::KillInCheckpoint { after: 4 },
+                Step::PowerCut {
+                    policy: Policy::Strict,
+                },
+            ][..],
+        ),
+        (
+            Mode::Snapshot,
+            &[
+                Step::KillInCheckpoint { after: 4 },
+                Step::Commit,
+                Step::KillInCheckpoint { after: 5 },
+                Step::PowerCut {
+                    policy: Policy::Kill,
+                },
+            ][..],
+        ),
+    ] {
+        if let Err(violation) = super::run_deep(mode, steps) {
+            panic!("{mode:?} {}: {}", super::literal(steps), violation.detail);
+        }
+    }
+}
 
 /// The retired reopen-barrier defect (REL8-3886): the two witnesses that
 /// showed it — a killed commit or a relaxed-mode restart followed by a
@@ -322,11 +309,61 @@ mod cut_route_tests {
         }
     }
 
+    const SYNTHETIC_ENTRY: DbExpectedFailure = DbExpectedFailure {
+        ticket: "synthetic-cut-route",
+        summary: "synthetic entry for cut-route matching unit tests",
+        modes: &[Mode::Full, Mode::EverySecond, Mode::Snapshot],
+        check: Check::OpenFailed,
+        sources: &[Source::LastStep],
+        cut: Some(CutRoute {
+            detail: CUT_DETAIL,
+            enabled_by: |steps| killed_checkpoint_then_cut(steps),
+            witnesses: &[
+                (
+                    Mode::Full,
+                    &[
+                        Step::Commit,
+                        Step::KillInCheckpoint { after: 1 },
+                        Step::KillInCheckpoint { after: 4 },
+                        Step::KillInCheckpoint { after: 4 },
+                        Step::PowerCut {
+                            policy: Policy::Strict,
+                        },
+                    ],
+                ),
+                (
+                    Mode::EverySecond,
+                    &[
+                        Step::Commit,
+                        Step::KillInCommit { after: 1 },
+                        Step::KillInCheckpoint { after: 4 },
+                        Step::KillInCheckpoint { after: 4 },
+                        Step::PowerCut {
+                            policy: Policy::Strict,
+                        },
+                    ],
+                ),
+                (
+                    Mode::Snapshot,
+                    &[
+                        Step::KillInCheckpoint { after: 4 },
+                        Step::Commit,
+                        Step::KillInCheckpoint { after: 5 },
+                        Step::PowerCut {
+                            policy: Policy::Kill,
+                        },
+                    ],
+                ),
+            ],
+        }),
+        enabled_by: |_| true,
+        witnesses: &[],
+        rename_witnesses: &[],
+        parquet_only: true,
+    };
+
     fn entry() -> &'static DbExpectedFailure {
-        DB_EXPECTED_FAILURES
-            .iter()
-            .find(|e| e.ticket == "REL8-4151")
-            .expect("the entry is listed")
+        &SYNTHETIC_ENTRY
     }
 
     fn witness() -> &'static [Step] {

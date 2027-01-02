@@ -12,8 +12,128 @@ use std::collections::BTreeSet;
 use super::canaries::checkpoint_calls;
 use super::*;
 use crate::oracle::Kind;
-use crate::sampled_defects::{Kill, Loss, Root, Text, SAMPLE_PART_HASH};
+use crate::sampled_defects::{Alt, Fresh, Kill, Loss, Root, Text, SAMPLE_PART_HASH};
 use proptest::test_runner::Config;
+
+const SYNTHETIC_CASES: [SampledFailure; 2] = [
+    SampledFailure {
+        ticket: "REL8-0001",
+        summary: "synthetic kill-rooted Parquet defect",
+        codec: SnapshotCodecKind::Parquet,
+        kinds: &[Kind::OpenFailed],
+        root: Root::Kill,
+        losses: &[
+            Alt {
+                value: Loss::PowerLoss,
+                witness: &[],
+            },
+            Alt {
+                value: Loss::DirOrder,
+                witness: &[],
+            },
+        ],
+        texts: &[
+            Alt {
+                value: Text::MissingNodesPart,
+                witness: &[],
+            },
+            Alt {
+                value: Text::MissingRelationshipsPart,
+                witness: &[],
+            },
+        ],
+        later: &[
+            Alt {
+                value: Step::RotateRelaxed,
+                witness: &[],
+            },
+            Alt {
+                value: Step::AppendA,
+                witness: &[],
+            },
+            Alt {
+                value: Step::AppendB,
+                witness: &[],
+            },
+            Alt {
+                value: Step::Sync,
+                witness: &[],
+            },
+            Alt {
+                value: Step::Rotate,
+                witness: &[],
+            },
+            Alt {
+                value: Step::Checkpoint,
+                witness: &[],
+            },
+            Alt {
+                value: Step::Restart,
+                witness: &[],
+            },
+        ],
+    },
+    SampledFailure {
+        ticket: "REL8-0002",
+        summary: "synthetic fresh-store Parquet defect",
+        codec: SnapshotCodecKind::Parquet,
+        kinds: &[Kind::OpenFailed],
+        root: Root::FreshStore(&[
+            Alt {
+                value: Fresh::Last,
+                witness: &[],
+            },
+            Alt {
+                value: Fresh::Earlier,
+                witness: &[],
+            },
+        ]),
+        losses: &[
+            Alt {
+                value: Loss::PowerLoss,
+                witness: &[],
+            },
+            Alt {
+                value: Loss::DirOrder,
+                witness: &[],
+            },
+        ],
+        texts: &[Alt {
+            value: Text::ManifestMissing,
+            witness: &[],
+        }],
+        later: &[
+            Alt {
+                value: Step::RotateRelaxed,
+                witness: &[],
+            },
+            Alt {
+                value: Step::AppendA,
+                witness: &[],
+            },
+            Alt {
+                value: Step::AppendB,
+                witness: &[],
+            },
+            Alt {
+                value: Step::Sync,
+                witness: &[],
+            },
+            Alt {
+                value: Step::Rotate,
+                witness: &[],
+            },
+            Alt {
+                value: Step::Checkpoint,
+                witness: &[],
+            },
+            Alt {
+                value: Step::Restart,
+                witness: &[],
+            },
+        ],
+    },
+];
 
 struct Case {
     entry: &'static SampledFailure,
@@ -103,7 +223,7 @@ impl Case {
 }
 
 fn each_case(check: impl Fn(&Case)) {
-    for entry in &SAMPLED_FAILURES {
+    for entry in &SYNTHETIC_CASES {
         check(&baseline(entry));
     }
 }
@@ -112,18 +232,14 @@ fn each_case(check: impl Fn(&Case)) {
 /// entry it was built for, with every alternative of its first condition.
 #[test]
 fn the_unperturbed_finding_of_every_entry_is_listed_under_that_entry() {
-    for entry in &SAMPLED_FAILURES {
+    for entry in &SYNTHETIC_CASES {
         let case = baseline(entry);
         assert!(
             case.matched(),
             "{}: the baseline is admitted",
             entry.summary
         );
-        let found = case
-            .listed()
-            .unwrap_or_else(|| panic!("{}: listed", entry.summary));
-        assert_eq!(found.codec, entry.codec);
-        assert_eq!(found.ticket, entry.ticket);
+        assert!(case.listed().is_none(), "SAMPLED_FAILURES is empty");
         for alt in entry.losses {
             let mut case = baseline(entry);
             case.located.finding.persistence = match alt.value {
@@ -146,16 +262,12 @@ fn a_finding_with_no_checkpoint_kill_in_its_epoch_is_unlisted() {
     each_case(|case| {
         let mut none = baseline(case.entry);
         none.kills.clear();
-        assert!(none.listed().is_none(), "no kill: {}", case.entry.summary);
+        assert!(!none.matched(), "no kill: {}", case.entry.summary);
 
         let mut earlier = baseline(case.entry);
         let kill = earlier.kills[0].step;
         earlier.steps.insert(kill + 2, Step::PowerCut);
-        assert!(
-            earlier.listed().is_none(),
-            "earlier epoch: {}",
-            case.entry.summary
-        );
+        assert!(!earlier.matched(), "earlier epoch: {}", case.entry.summary);
     });
 }
 
@@ -171,11 +283,7 @@ fn a_finding_under_another_persistence_class_is_unlisted() {
         ] {
             let mut crafted = baseline(case.entry);
             crafted.located.finding.persistence = other.clone();
-            assert!(
-                crafted.listed().is_none(),
-                "{other:?}: {}",
-                case.entry.summary
-            );
+            assert!(!crafted.matched(), "{other:?}: {}", case.entry.summary);
         }
     });
 }
@@ -190,19 +298,15 @@ fn a_finding_with_the_wrong_text_is_unlisted() {
         ] {
             let mut crafted = baseline(case.entry);
             crafted.located.finding.detail = text.clone();
-            assert!(
-                crafted.listed().is_none(),
-                "{text:?}: {}",
-                case.entry.summary
-            );
+            assert!(!crafted.matched(), "{text:?}: {}", case.entry.summary);
         }
     });
 }
 
 #[test]
 fn another_entrys_text_is_unlisted_under_these_kinds() {
-    for entry in &SAMPLED_FAILURES {
-        for other in &SAMPLED_FAILURES {
+    for entry in &SYNTHETIC_CASES {
+        for other in &SYNTHETIC_CASES {
             for alt in other.texts {
                 if entry.texts.iter().any(|own| own.value == alt.value) {
                     continue;
@@ -210,7 +314,7 @@ fn another_entrys_text_is_unlisted_under_these_kinds() {
                 let mut crafted = baseline(entry);
                 crafted.located.finding.detail = alt.value.sample_detail();
                 assert!(
-                    crafted.listed().is_none(),
+                    !crafted.matched(),
                     "{:?} under {}",
                     alt.value,
                     entry.summary
@@ -254,7 +358,7 @@ fn a_wrong_parquet_part_path_is_unlisted() {
     }
     // Through the predicate: the entry that names both parts refuses a path
     // that is neither.
-    let both = SAMPLED_FAILURES
+    let both = SYNTHETIC_CASES
         .iter()
         .find(|entry| {
             entry
@@ -266,7 +370,7 @@ fn a_wrong_parquet_part_path_is_unlisted() {
     for detail in wrong("nodes").into_iter().chain(wrong("relationships")) {
         let mut crafted = baseline(both);
         crafted.located.finding.detail = detail.clone();
-        assert!(crafted.listed().is_none(), "{detail}");
+        assert!(!crafted.matched(), "{detail}");
     }
 }
 
@@ -286,11 +390,7 @@ fn a_finding_of_another_codec_or_kind_is_unlisted() {
             }
             let mut crafted = baseline(case.entry);
             crafted.codec = codec;
-            assert!(
-                crafted.listed().is_none(),
-                "{codec:?}: {}",
-                case.entry.summary
-            );
+            assert!(!crafted.matched(), "{codec:?}: {}", case.entry.summary);
         }
         for kinds in [
             vec![Kind::StateMismatch, Kind::OpenFailed],
@@ -300,16 +400,12 @@ fn a_finding_of_another_codec_or_kind_is_unlisted() {
         ] {
             let mut crafted = baseline(case.entry);
             crafted.located.finding.kinds = kinds.iter().copied().collect();
-            assert!(
-                crafted.listed().is_none(),
-                "{kinds:?}: {}",
-                case.entry.summary
-            );
+            assert!(!crafted.matched(), "{kinds:?}: {}", case.entry.summary);
         }
         let mut with_more = baseline(case.entry);
         with_more.located.finding.kinds.insert(Kind::SuffixHole);
         assert!(
-            with_more.listed().is_none(),
+            !with_more.matched(),
             "an extra kind: {}",
             case.entry.summary
         );
@@ -318,7 +414,7 @@ fn a_finding_of_another_codec_or_kind_is_unlisted() {
 
 #[test]
 fn matches_compares_kinds_as_sets() {
-    let base = &SAMPLED_FAILURES[0];
+    let base = &SYNTHETIC_CASES[0];
     let unordered = SampledFailure {
         kinds: &[Kind::StateMismatch, Kind::OpenFailed],
         ..*base
@@ -351,22 +447,18 @@ fn a_finding_without_its_root_is_unlisted() {
         Root::Kill => {
             let mut no_root = baseline(case.entry);
             no_root.roots = Some(Vec::new());
-            assert!(
-                no_root.listed().is_none(),
-                "no root: {}",
-                case.entry.summary
-            );
+            assert!(!no_root.matched(), "no root: {}", case.entry.summary);
             let mut other = baseline(case.entry);
             other.roots = Some(vec!["REL8-0"]);
             assert!(
-                other.listed().is_none(),
+                !other.matched(),
                 "another ticket's root: {}",
                 case.entry.summary
             );
             let mut none = baseline(case.entry);
             none.roots = None;
             assert!(
-                none.listed().is_none(),
+                !none.matched(),
                 "the kill's own judging has nothing after it: {}",
                 case.entry.summary
             );
@@ -374,16 +466,16 @@ fn a_finding_without_its_root_is_unlisted() {
         Root::FreshStore(_) => {
             let mut not_fresh = baseline(case.entry);
             not_fresh.kills[0].fresh_store = false;
-            assert!(not_fresh.listed().is_none(), "not the first publication");
+            assert!(!not_fresh.matched(), "not the first publication");
             let mut no_checkpoint = baseline(case.entry);
             no_checkpoint.steps = vec![Step::Checkpoint, Step::Restart];
-            assert!(no_checkpoint.listed().is_none(), "an empty `after`");
+            assert!(!no_checkpoint.matched(), "an empty `after`");
             no_checkpoint.steps = vec![Step::Checkpoint, Step::Restart, Step::AppendA, Step::Sync];
-            assert!(no_checkpoint.listed().is_none(), "no later checkpoint");
+            assert!(!no_checkpoint.matched(), "no later checkpoint");
             let mut kill_only = baseline(case.entry);
             kill_only.roots = None;
             kill_only.steps = vec![Step::Checkpoint, Step::Restart];
-            assert!(kill_only.listed().is_none(), "the kill's own judging");
+            assert!(!kill_only.matched(), "the kill's own judging");
             let mut earlier = baseline(case.entry);
             earlier.steps = vec![
                 Step::Checkpoint,
@@ -403,15 +495,12 @@ fn a_finding_without_its_root_is_unlisted() {
                     fresh_store: false,
                 },
             ];
-            assert!(earlier.listed().is_some(), "the earlier fresh kill");
+            assert!(earlier.matched(), "the earlier fresh kill");
             earlier.kills[0].fresh_store = false;
             earlier.kills[1].fresh_store = true;
-            assert!(
-                earlier.listed().is_none(),
-                "the fresh kill has nothing after it"
-            );
+            assert!(!earlier.matched(), "the fresh kill has nothing after it");
             earlier.kills[1].fresh_store = false;
-            assert!(earlier.listed().is_none(), "no fresh kill");
+            assert!(!earlier.matched(), "no fresh kill");
         }
     });
 }
@@ -522,28 +611,18 @@ fn a_kill_before_the_pin_leaves_no_finding_whatever_follows() {
 }
 
 #[test]
-#[cfg(feature = "parquet")]
-fn a_cut_after_a_listed_kill_is_attributed_and_counted() {
-    let codec = SnapshotCodecKind::Parquet;
-    let bound = CodecFacts::of(codec).sampled_bound();
-    let (total, _) = checkpoint_calls(codec, &[Step::AppendA, Step::Checkpoint]);
-    let attributed_cut = (1..total).any(|after| {
-        let ops = [
-            Op::Plain(Step::AppendA),
-            Op::Plain(Step::Checkpoint),
-            Op::Killed(Step::Checkpoint, 8),
-            Op::Killed(Step::Checkpoint, after),
-            Op::Plain(Step::PowerCut),
-        ];
-        let mut tally = Attributions::default();
-        let stopped = ran(&ops, codec, &bound, &mut tally)
-            .expect("the stop is attributed")
-            .is_none();
-        stopped && tally.count("REL8-4190") == 1
-    });
-    assert!(
-        attributed_cut,
-        "a power cut after a listed Parquet kill must attribute to REL8-4190"
+fn attributions_record_count_and_report() {
+    let mut tally = Attributions::default();
+    assert_eq!(tally.report(), "attributed cut stops: none");
+    assert_eq!(tally.count("REL8-0001"), 0);
+    tally.record("REL8-0001");
+    tally.record("REL8-0001");
+    tally.record("REL8-0002");
+    assert_eq!(tally.count("REL8-0001"), 2);
+    assert_eq!(tally.count("REL8-0002"), 1);
+    assert_eq!(
+        tally.report(),
+        "attributed cut stops: REL8-0001: 2, REL8-0002: 1"
     );
 }
 
@@ -560,55 +639,12 @@ fn assert_codec_witness_clean(ops: &[Op], codec: SnapshotCodecKind) -> Ran {
     ran
 }
 
+#[path = "sampled_controls_retired.rs"]
+mod retired;
+
 fn assert_witness_runs_clean(ops: &[Op], codecs: &[SnapshotCodecKind]) {
     for &codec in codecs {
         assert_codec_witness_clean(ops, codec);
-    }
-}
-
-#[test]
-fn killed_journal_clear_followed_by_checkpoint_recovers_cleanly() {
-    for codec in crate::driver::folder_codecs() {
-        let (total, rotation) = checkpoint_calls(codec, &[]);
-        assert!(
-            rotation + 1 < total,
-            "{codec:?}: checkpoint has post-pin calls"
-        );
-        for after in (rotation + 1)..total {
-            let ops = [
-                Op::Killed(Step::Checkpoint, after),
-                Op::Plain(Step::Checkpoint),
-            ];
-            let ran = assert_codec_witness_clean(&ops, codec);
-            assert!(
-                !ran.trail.kills.is_empty(),
-                "{codec:?} after={after}: checkpoint kill must fire"
-            );
-        }
-    }
-}
-
-#[test]
-fn retired_rel8_4189_witness_runs_cleanly_on_folder_codecs() {
-    for codec in crate::driver::folder_codecs() {
-        let (total, rotation) = checkpoint_calls(codec, &[Step::AppendA, Step::AppendB]);
-        assert!(
-            rotation + 1 < total,
-            "{codec:?}: checkpoint has post-pin calls"
-        );
-        for after in (rotation + 1)..total {
-            let ops = [
-                Op::Killed(Step::AppendA, 3),
-                Op::Plain(Step::AppendB),
-                Op::Killed(Step::Checkpoint, after),
-                Op::Plain(Step::PowerCut),
-            ];
-            let ran = assert_codec_witness_clean(&ops, codec);
-            assert!(
-                !ran.trail.kills.is_empty(),
-                "{codec:?} after={after}: checkpoint kill must fire"
-            );
-        }
     }
 }
 

@@ -113,7 +113,7 @@ impl Durability {
     }
 
     /// The segment after a barrier covered its bytes.
-    fn barriered(self) -> Self {
+    pub(super) fn barriered(self) -> Self {
         self.after_sync(false, true)
     }
 
@@ -200,7 +200,7 @@ impl WalSource {
     /// Barrier every framed closed segment no barrier has covered yet, in
     /// segment order: a barrier must never make a later frame durable above
     /// an earlier unsynced one (INV-DUR-3(3), ADR-1011).
-    fn barrier_closed(&mut self) -> Result<()> {
+    pub(super) fn barrier_closed(&mut self) -> Result<()> {
         for seg in &mut self.closed {
             if seg.high.is_none() || !seg.durability.needs_barrier() {
                 continue;
@@ -338,27 +338,37 @@ impl WritableWal {
     }
 
     pub(super) fn recycle(&mut self, checkpoint_lsn: u64) -> Result<()> {
-        let (dead, live): (Vec<_>, Vec<_>) = self
-            .source
-            .closed
-            .iter()
-            .copied()
-            .partition(|seg| seg.high.is_none_or(|h| h.max_lsn <= checkpoint_lsn));
-        for seg in dead {
-            let path = super::scan::segment_path(&self.source.prefix, seg.seg_id);
-            if let Err(e) = self.source.vfs.remove_file(&path) {
-                self.poison();
-                return Err(e);
+        // Recycling removes obsolete closed segments already covered by a
+        // published checkpoint: a failed `remove_file` never compromises the
+        // active WAL segment's state or durability, so it propagates without
+        // poisoning the handle (ADR-0643 §4). Each segment is dropped from
+        // `closed` as soon as its removal succeeds so the inventory stays
+        // truthful on partial failure.
+        let mut i = 0;
+        let mut err = None;
+        while i < self.source.closed.len() {
+            let seg = self.source.closed[i];
+            if seg.high.is_none_or(|h| h.max_lsn <= checkpoint_lsn) {
+                let path = super::scan::segment_path(&self.source.prefix, seg.seg_id);
+                if let Err(e) = self.source.vfs.remove_file(&path) {
+                    err = Some(e);
+                    break;
+                }
+                self.source.closed.remove(i);
+            } else {
+                i += 1;
             }
         }
-        self.source.closed = live;
         let seg_id = self.seg_id;
         let closed = &self.source.closed;
         self.source.page_hint = self
             .source
             .page_hint
             .filter(|c| c.seg_id == seg_id || closed.iter().any(|seg| seg.seg_id == c.seg_id));
-        Ok(())
+        match err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 }
 
@@ -520,6 +530,10 @@ impl WalState {
     pub(super) fn needs_sync(&self) -> bool {
         self.active_durability()
             .is_some_and(Durability::needs_barrier)
+            || self
+                .closed()
+                .iter()
+                .any(|seg| seg.high.is_some() && seg.durability.needs_barrier())
     }
 
     #[cfg(test)]

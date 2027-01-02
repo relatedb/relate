@@ -10,7 +10,6 @@ use super::open_kill::{
     open_calls_bound, run_killed_open, ImageSource, OpenArm, OpenKillRun, OpenKills, OpenOracle,
     PreRepair,
 };
-use super::open_kill_pins::{decide_refusal, OpenPin};
 use super::oracle::{Check, Source};
 use super::sut::{budget_u8, budgets, open_rows};
 use super::{config, run_tallied, sequence_strategy, verdict, Deep, Mode, Policy, Step, Sut};
@@ -22,17 +21,9 @@ pub(super) fn try_pre_repair_after(mode: Mode, steps: &[Step]) -> Option<PreRepa
     let mut sut = Sut::new(mode, Deep::FromEnv).expect("store");
     for step in steps {
         if let Err(violation) = sut.step(*step) {
-            // `EverySecond` and `Snapshot` fail the commit of the chain of three kills
-            // `[Commit, KillInCommit { after: 1 }, KillInCommit { after: 3 },
-            // KillInCommit { after: 1 }]` with "uncertain WAL outcome", with
-            // or without this module: no kill inside an open is involved, and
-            // it is no disk to measure.
-            // Only the pinned refusal is excused (`decide_refusal`, REL8-4382):
-            // any other failed step is a finding, not a scenario to drop.
-            let listed = decide_refusal(mode, violation.check, &violation.detail).is_ok()
-                || DB_EXPECTED_FAILURES
-                    .iter()
-                    .any(|e| e.explains(mode, steps, &violation));
+            let listed = DB_EXPECTED_FAILURES
+                .iter()
+                .any(|e| e.explains(mode, steps, &violation));
             assert!(
                 listed,
                 "{mode:?} {}: a measuring step: {violation:?}",
@@ -469,7 +460,6 @@ fn open_kill_floors(mode: Mode, c: &Census) -> Result<(), String> {
 /// repaired does not.
 #[test]
 fn the_strategy_kills_inside_the_open_and_the_census_notices_when_it_does_not() {
-    let mut seen_pins = (0, 0);
     for mode in Mode::ALL {
         let drawn = census(mode, OpenArm::Drawn);
         let k = &drawn.kills;
@@ -478,18 +468,15 @@ fn the_strategy_kills_inside_the_open_and_the_census_notices_when_it_does_not() 
             drawn.cases, drawn.with_open_kill, k.drawn, k.pre_repair_steps, k.live_disk_steps, k.fired
         );
         eprintln!(
-            "{mode:?}: fired by budget n: {:?}; fired by the open's total mutating calls: {:?}; max open calls {} (bound {}); fired on a repairing open: {}; swallowed temporary-file removals {}; pin hits: layout shortfall {}, temporary-file litter {}",
+            "{mode:?}: fired by budget n: {:?}; fired by the open's total mutating calls: {:?}; max open calls {} (bound {}); fired on a repairing open: {}; swallowed temporary-file removals {}",
             k.fired_by_budget,
             k.fired_by_open_calls,
             k.max_open_calls,
             open_calls_bound(mode),
             k.fired_repairing,
-            k.swallowed_cleanups,
-            k.layout_pins,
-            k.litter_pins
+            k.swallowed_cleanups
         );
         open_kill_floors(mode, &drawn).expect("the drawn strategy clears the census floors");
-        seen_pins = (seen_pins.0 + k.layout_pins, seen_pins.1 + k.litter_pins);
         for arm in [
             OpenArm::NeverFires,
             OpenArm::PlainRestart,
@@ -507,12 +494,6 @@ fn the_strategy_kills_inside_the_open_and_the_census_notices_when_it_does_not() 
                 );
             }
         }
-    }
-    for (pin, hits) in [
-        (OpenPin::Layout, seen_pins.0),
-        (OpenPin::Litter, seen_pins.1),
-    ] {
-        eprintln!("census pin hits: {pin:?} {hits}");
     }
 }
 

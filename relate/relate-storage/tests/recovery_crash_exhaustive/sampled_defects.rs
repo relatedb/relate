@@ -257,7 +257,6 @@ impl Attributions {
         *self.0.entry(ticket).or_default() += 1;
     }
 
-    #[cfg(feature = "parquet")]
     pub fn count(&self, ticket: &str) -> usize {
         self.0.get(ticket).copied().unwrap_or(0)
     }
@@ -278,44 +277,4 @@ impl Attributions {
     }
 }
 
-pub const SAMPLED_FAILURES: [SampledFailure; 2] = [
-    SampledFailure {
-        ticket: "REL8-4190",
-        summary: "Parquet's open removes the old part before the new manifest's rename is durable",
-        codec: SnapshotCodecKind::Parquet,
-        kinds: &[Kind::OpenFailed],
-        root: Root::Kill,
-        losses: &[Alt { value: Loss::PowerLoss, witness: &[Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint), Op::Killed(Step::Checkpoint, 8), Op::Plain(Step::Checkpoint)] }, Alt { value: Loss::DirOrder, witness: &[Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint), Op::Killed(Step::Checkpoint, 8)] }],
-        texts: &[Alt { value: Text::MissingNodesPart, witness: &[Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint), Op::Killed(Step::Checkpoint, 8)] }, Alt { value: Text::MissingRelationshipsPart, witness: &[Op::Plain(Step::AppendB), Op::Plain(Step::Checkpoint), Op::Killed(Step::Checkpoint, 12)] }],
-        later: &[
-            Alt { value: Step::RotateRelaxed, witness: &[Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint), Op::Killed(Step::Checkpoint, 8), Op::Plain(Step::RotateRelaxed), Op::Plain(Step::AppendA)] },
-            Alt { value: Step::AppendA, witness: &[Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint), Op::Killed(Step::Checkpoint, 8), Op::Plain(Step::AppendA)] },
-            Alt { value: Step::AppendB, witness: &[Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint), Op::Killed(Step::Checkpoint, 8), Op::Plain(Step::AppendB)] },
-            Alt { value: Step::Sync, witness: &[Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint), Op::Killed(Step::Checkpoint, 8), Op::Plain(Step::Sync)] },
-            Alt { value: Step::Rotate, witness: &[Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint), Op::Killed(Step::Checkpoint, 8), Op::Plain(Step::AppendA), Op::Plain(Step::Rotate)] },
-            Alt { value: Step::Checkpoint, witness: &[Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint), Op::Killed(Step::Checkpoint, 8), Op::Plain(Step::Checkpoint)] },
-            Alt { value: Step::Restart, witness: &[Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint), Op::Killed(Step::Checkpoint, 8), Op::Plain(Step::Restart), Op::Plain(Step::AppendA)] },
-        ],
-    },
-    SampledFailure {
-        ticket: "REL8-4198",
-        summary: "Parquet: a checkpoint killed in the store's first publication, then a later checkpoint, leaves parts with no durable manifest",
-        codec: SnapshotCodecKind::Parquet,
-        kinds: &[Kind::OpenFailed],
-        root: Root::FreshStore(&[
-            Alt { value: Fresh::Last, witness: &[Op::Killed(Step::Checkpoint, 4), Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint)] },
-            Alt { value: Fresh::Earlier, witness: &[Op::Plain(Step::AppendA), Op::Plain(Step::Rotate), Op::Killed(Step::Checkpoint, 4), Op::Killed(Step::Checkpoint, 1)] },
-        ]),
-        losses: &[Alt { value: Loss::PowerLoss, witness: &[Op::Killed(Step::Checkpoint, 4), Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint)] }, Alt { value: Loss::DirOrder, witness: &[Op::Killed(Step::Checkpoint, 4), Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint)] }],
-        texts: &[Alt { value: Text::ManifestMissing, witness: &[Op::Killed(Step::Checkpoint, 4), Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint)] }],
-        later: &[
-            Alt { value: Step::RotateRelaxed, witness: &[Op::Plain(Step::AppendA), Op::Killed(Step::Checkpoint, 10), Op::Plain(Step::RotateRelaxed), Op::Plain(Step::Checkpoint)] },
-            Alt { value: Step::AppendA, witness: &[Op::Killed(Step::Checkpoint, 4), Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint)] },
-            Alt { value: Step::AppendB, witness: &[Op::Killed(Step::Checkpoint, 4), Op::Plain(Step::AppendB), Op::Plain(Step::Checkpoint)] },
-            Alt { value: Step::Sync, witness: &[Op::Plain(Step::AppendA), Op::Killed(Step::Checkpoint, 10), Op::Plain(Step::Sync), Op::Plain(Step::Checkpoint)] },
-            Alt { value: Step::Rotate, witness: &[Op::Plain(Step::AppendA), Op::Killed(Step::Checkpoint, 10), Op::Plain(Step::Rotate), Op::Plain(Step::Checkpoint)] },
-            Alt { value: Step::Checkpoint, witness: &[Op::Killed(Step::Checkpoint, 4), Op::Plain(Step::AppendA), Op::Plain(Step::Checkpoint)] },
-            Alt { value: Step::Restart, witness: &[Op::Plain(Step::AppendA), Op::Killed(Step::Checkpoint, 10), Op::Plain(Step::Restart), Op::Plain(Step::Checkpoint)] },
-        ],
-    },
-];
+pub const SAMPLED_FAILURES: [SampledFailure; 0] = [];

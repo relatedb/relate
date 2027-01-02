@@ -427,12 +427,30 @@ fn stray_snapshot_object(target: &StoreTarget, dirs: &[&str]) -> Result<Option<S
     Ok(None)
 }
 
+/// Make an adopted `manifest.json`'s directory entry durable on a durable
+/// VFS (the snapshot twin of WAL's ADR-1011): a previous process may have
+/// died between `rename(tmp, manifest.json)` and `sync_dir("")`, so
+/// neither orphan deletion ([`sweep_orphans`]) nor publishing new shard
+/// objects (`write_generation`) may treat the manifest entry as durable
+/// until the root directory has been synced.
+pub(super) fn ensure_manifest_dir_synced(target: &StoreTarget) -> Result<()> {
+    if target.vfs.durable() {
+        target.vfs.sync_dir("")?;
+    }
+    Ok(())
+}
+
 /// Run only after a complete snapshot and WAL replay have established the
 /// authoritative manifest. Fixed-name legacy shards are never crash orphans.
 pub(crate) fn sweep_orphans(target: &StoreTarget) -> Result<()> {
     let Some((manifest, _)) = read_manifest(target)? else {
         return Ok(());
     };
+    // A previous process may have died between renaming `manifest.json` and
+    // syncing the root directory. Make the adopted manifest entry durable
+    // before deleting any superseded/orphaned object or letting a later
+    // checkpoint publish new parts beside it.
+    ensure_manifest_dir_synced(target)?;
     if keeps_superseded(target) {
         return Ok(());
     }

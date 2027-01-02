@@ -128,9 +128,12 @@ fn read_only_does_not_trim_a_torn_wal_tail() {
 
     let healed = Database::open_with(uri(&path), writable()).unwrap();
     assert_eq!(count(&healed, "Seed"), 1);
-    drop(healed);
     let after = fs::read(&segment).unwrap();
     assert_eq!(after, original);
+    drop(healed);
+    // The empty trimmed segment is closed at open and recycled by persist-on-drop
+    // (ADR-1086), never leaked on disk.
+    assert!(!segment.exists());
 }
 
 #[test]

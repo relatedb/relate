@@ -41,41 +41,6 @@
 //! cursor bookkeeping start over. A permitted `Gap` is a permission, not a
 //! prediction: the model does not insist that one happens.
 //!
-//! # Pinned engine defects (the leftover segment)
-//!
-//! These are known engine defects (ticket: REL8-4326); this gate passing is
-//! not a clean bill for the follower.
-//!
-//! A kill that tears a segment's first frame leaves a segment the reopen
-//! starts past, and a later checkpoint's recycle does not drop it. Three
-//! follower misbehaviours follow from that leftover. Each is accepted only
-//! when the harness *recognises the leftover* in the real directory
-//! ([`Leftover::recognise`]: a kill has run, a checkpoint has recycled, and
-//! the WAL directory still holds a segment with a record at or below the
-//! recycled-up-to LSN), plus its own
-//! exact-shape conditions; each is counted and pinned by a control (never
-//! silent); the follower is then reopened fresh, as after a `Gap`:
-//!
-//! - **Short `Idle`** (`short_idles`): a follower resting in the leftover is
-//!   not handed a `Gap` when a checkpoint recycles every record it had not
-//!   consumed. `follow_walk` skips its lost-records test whenever the cursor's
-//!   segment still exists, the walk finds nothing, and `poll_follow` answers
-//!   `Idle` while the follower is short of the writer. Accepted only when the
-//!   follower is below the recycled-up-to LSN and the whole shortfall is
-//!   recycled.
-//! - **Committed LSN regression** (`lsn_regressions`): a follower opened over
-//!   the leftover starts at the checkpoint LSN (`open_readonly`), but its
-//!   cursor rests at the leftover's last frame, below it; the first `Idle`
-//!   poll commits that cursor and the follower's LSN falls back.
-//! - **Poll error** (`poll_errors`): with the cursor's segment recycled, the
-//!   walk restarts at the leftover, the oldest segment left, and reads its
-//!   frames (below the follower's LSN) against the follower's commit
-//!   timestamp: `poll_follow` returns the storage error "non-increasing or
-//!   unsupported WAL commit timestamp" instead of a `Gap` or `Idle`.
-//!
-//! The controls named `..._pins_the_leftover_defect` fail when the engine no
-//! longer behaves so, so each permission is removed with its fix.
-//!
 //! The unmodelled set is this and nothing else: (a) a power cut replaces the
 //! VFS, so the follower dies with the process and restarts lazily at the new
 //! tip (it is dropped, never polled against the old image); (b) the order and
@@ -85,143 +50,13 @@ use std::sync::Arc;
 
 use relate_storage::{Vfs, Wal, WalCatchUp};
 
-use super::wal_model::{op_digest, segment_count, KillHistory, WalModelState};
+use super::wal_model::{op_digest, WalModelState};
 
 /// The most records one `poll_follow` returns. Mirrors `FOLLOW_BATCH_RECORDS`
 /// in `relate-storage/src/wal/follow.rs`, which is not visible to an
 /// integration test. If the engine's bound changes on purpose, change both
 /// (with the ADR that moved it); never raise this to make a run pass.
 pub const FOLLOW_BATCH_RECORDS: usize = 1024;
-
-/// The storage error text a poll over the leftover segment fails with.
-const PINNED_POLL_ERROR: &str = "non-increasing or unsupported WAL commit timestamp";
-
-/// Whether the harness recognises the leftover layout a kill leaves: a
-/// segment file the recycle should have dropped. Observed from the real
-/// directory, not assumed: a kill has run, a checkpoint has recycled
-/// (`recycled_upto > 0`), the directory lists more than one segment file, and
-/// the oldest record still on disk lies at or below the recycled-up-to LSN
-/// (a record the recycle owed the disk), or there is none (a frameless
-/// leftover: a second segment file no record justifies).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Leftover {
-    Absent,
-    Recognised,
-}
-
-impl Leftover {
-    pub fn recognise(
-        kill: KillHistory,
-        recycled_upto: u64,
-        segment_files: usize,
-        oldest_on_disk: Option<u64>,
-    ) -> Self {
-        let recycled_record_remains = oldest_on_disk.is_none_or(|lsn| lsn <= recycled_upto);
-        if kill == KillHistory::Killed
-            && recycled_upto > 0
-            && segment_files > 1
-            && recycled_record_remains
-        {
-            Self::Recognised
-        } else {
-            Self::Absent
-        }
-    }
-
-    fn observe(model: &WalModelState, vfs: &Arc<dyn Vfs>, prefix: &str) -> Self {
-        let segment_files = segment_count(&**vfs, prefix);
-        let oldest_on_disk = if segment_files > 1 {
-            let reader = Wal::open_readonly(
-                Arc::clone(vfs),
-                prefix,
-                0,
-                relate_core::Error::WAL_PAYLOAD_CAP_BYTES,
-            )
-            .expect("a read-only handle opens over the writer's WAL");
-            reader
-                .replay(0)
-                .expect("the WAL directory replays")
-                .iter()
-                .map(|record| record.lsn)
-                .min()
-        } else {
-            None
-        };
-        Self::recognise(
-            model.kill_history(),
-            model.recycled_upto(),
-            segment_files,
-            oldest_on_disk,
-        )
-    }
-}
-
-/// The three pinned defects; each owns the "engine fixed" decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PinnedDefect {
-    ShortIdle,
-    LsnRegression,
-    PollError,
-}
-
-impl PinnedDefect {
-    /// `Err` when a control's sequence no longer drove the defect (`hits` is
-    /// the permitted-and-counted occurrences): the engine is fixed, so the
-    /// permission goes.
-    pub fn still_reproduces(self, hits: usize) -> Result<(), String> {
-        if hits > 0 {
-            return Ok(());
-        }
-        let (name, cue) = match self {
-            Self::ShortIdle => ("short Idle", "the short-Idle permission"),
-            Self::LsnRegression => ("follower LSN regression", "the LSN-regression permission"),
-            Self::PollError => ("poll error", "the poll-error permission"),
-        };
-        Err(format!(
-            "the pinned {name} no longer reproduces: the engine defect is fixed, remove this permission (REL8-4326): delete {cue} in follow_model.rs and its control"
-        ))
-    }
-}
-
-/// An `Idle` short of the model is the pinned short-Idle defect only over the
-/// recognised leftover, with the follower below the recycled-up-to LSN, the
-/// tip itself recycled (so every missing record is) and records missing.
-/// What did arrive must also be an exact prefix (the caller checks that).
-pub fn permits_short_idle(
-    leftover: Leftover,
-    follower_lsn: u64,
-    recycled_upto: u64,
-    tip: u64,
-    delivered: usize,
-    expected: usize,
-) -> bool {
-    leftover == Leftover::Recognised
-        && follower_lsn < recycled_upto
-        && tip <= recycled_upto
-        && delivered < expected
-}
-
-/// A committed LSN below the tip at `Idle` is the pinned regression only over
-/// the recognised leftover.
-pub fn permits_lsn_regression(leftover: Leftover, committed: u64, tip: u64) -> Result<(), String> {
-    if leftover == Leftover::Recognised && committed < tip {
-        return Ok(());
-    }
-    Err(format!(
-        "a follower at Idle must have committed the writer's tip {tip}, not {committed}: its LSN may fall back only over the leftover segment a kill left (pinned defect REL8-4326, leftover {leftover:?}, see the module docs); anything else is an engine defect, file it with this transition sequence"
-    ))
-}
-
-/// A failed poll is the pinned error only over the recognised leftover and
-/// with the pinned text.
-pub fn permits_poll_error(leftover: Leftover, text: &str) -> Result<(), String> {
-    if leftover == Leftover::Recognised && text.contains(PINNED_POLL_ERROR) {
-        return Ok(());
-    }
-    Err(format!(
-        "poll_follow failed over a memory WAL: {text}; only the pinned leftover error ({PINNED_POLL_ERROR:?}, pinned defect REL8-4326) over the recognised leftover segment is permitted (leftover {leftover:?}): engine defect, file it with this transition sequence"
-    ))
-}
 
 /// One delivered record as the check sees it: its LSN and the digest of its ops.
 pub type Delivered = (u64, u64);
@@ -372,9 +207,6 @@ enum Lifecycle {
 pub struct FollowerSut {
     lifecycle: Lifecycle,
     gaps: usize,
-    short_idles: usize,
-    lsn_regressions: usize,
-    poll_errors: usize,
     last_batches: Vec<usize>,
 }
 
@@ -395,23 +227,6 @@ impl FollowerSut {
     /// Permitted `Gap`s that have reopened the follower since it was built.
     pub fn gaps(&self) -> usize {
         self.gaps
-    }
-
-    /// `Idle` answers short of the writer that the pinned defect permitted
-    /// (see the module docs); zero once the engine yields a `Gap` there.
-    pub fn short_idles(&self) -> usize {
-        self.short_idles
-    }
-
-    /// First `Idle`s after which the follower's committed LSN fell below
-    /// where it opened, as the pinned defect permits (see the module docs).
-    pub fn lsn_regressions(&self) -> usize {
-        self.lsn_regressions
-    }
-
-    /// Polls that failed with the pinned storage error (see the module docs).
-    pub fn poll_errors(&self) -> usize {
-        self.poll_errors
     }
 
     /// The record counts of the batches the last `Follow` delivered.
@@ -532,15 +347,9 @@ impl FollowerSut {
                 expected.len() + 2
             ),
             PollEnd::Failed(text) => {
-                if let Err(refusal) = permits_poll_error(Leftover::observe(model, vfs, prefix), text)
-                {
-                    panic!("{refusal}");
-                }
-                if let Err(failure) = self.check_delivered_prefix(&expected, &polled) {
-                    panic!("before a poll error: {failure}");
-                }
-                self.poll_errors += 1;
-                self.open(vfs, prefix, checkpoint_lsn, model.lsn);
+                panic!(
+                    "poll_follow failed over a memory WAL: {text}: engine defect, file it with this transition sequence"
+                );
             }
             PollEnd::Gap => {
                 self.after_gap(vfs, prefix, checkpoint_lsn, model, &expected, &polled);
@@ -552,53 +361,20 @@ impl FollowerSut {
                     &polled.cursors,
                     self.opened().last_cursor,
                 ) {
-                    let leftover = Leftover::observe(model, vfs, prefix);
-                    if !self.is_pinned_short_idle(leftover, model, &expected, &polled) {
-                        panic!("{failure} (the pinned short-Idle permission, REL8-4326, does not apply: leftover {leftover:?})");
-                    }
-                    self.short_idles += 1;
-                    self.open(vfs, prefix, checkpoint_lsn, model.lsn);
-                    return;
+                    panic!("{failure}");
                 }
                 if let Some(last) = polled.cursors.last() {
                     self.opened_mut().last_cursor = Some(*last);
                 }
                 let committed = self.opened().handle.lsn;
-                if committed != model.lsn {
-                    if let Err(refusal) = permits_lsn_regression(
-                        Leftover::observe(model, vfs, prefix),
-                        committed,
-                        model.lsn,
-                    ) {
-                        panic!("{refusal}");
-                    }
-                    self.lsn_regressions += 1;
-                    self.open(vfs, prefix, checkpoint_lsn, model.lsn);
-                    return;
-                }
+                assert_eq!(
+                    committed, model.lsn,
+                    "a follower at Idle must have committed the writer's tip {}, not {committed}: engine defect, file it with this transition sequence",
+                    model.lsn
+                );
                 self.opened_mut().delivered_upto = model.lsn;
             }
         }
-    }
-
-    /// Whether an `Idle` short of the model is the pinned defect (see
-    /// [`permits_short_idle`]) and what did arrive is an exact prefix.
-    fn is_pinned_short_idle(
-        &self,
-        leftover: Leftover,
-        model: &WalModelState,
-        expected: &[Delivered],
-        polled: &Polled,
-    ) -> bool {
-        let delivered: usize = polled.batches.iter().map(Vec::len).sum();
-        permits_short_idle(
-            leftover,
-            self.opened().delivered_upto,
-            model.recycled_upto(),
-            model.lsn,
-            delivered,
-            expected.len(),
-        ) && self.check_delivered_prefix(expected, polled).is_ok()
     }
 
     /// What arrived before a poll ended other than at `Idle` must still be an

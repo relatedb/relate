@@ -54,20 +54,6 @@ impl Sut {
         })
     }
 
-    /// The trace length now: the `lo` of a later [`Sut::wal_segment_removed_since`].
-    pub(super) fn trace_len(&self) -> usize {
-        self.vfs.trace_len()
-    }
-
-    /// Whether a WAL segment was removed since `trace[lo..]` began: a
-    /// detached checkpoint recycled one.
-    pub(super) fn wal_segment_removed_since(&self, lo: usize) -> bool {
-        let prefix = wal_prefix();
-        self.vfs.trace()[lo..]
-            .iter()
-            .any(|e| matches!(e, VfsEvent::Remove { path } if path.starts_with(&prefix)))
-    }
-
     /// Wait for the detached rotation checkpoint a due commit may have
     /// started (`trace[lo..]`). It writes to the disk on its own thread,
     /// concurrently with the next step, and the engine exposes no fact for

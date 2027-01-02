@@ -430,7 +430,7 @@ fn wal_repair_streams_many_chunks_and_preserves_original_on_io_failure() {
 fn wal_magic_header_and_payload_read_errors_are_not_eof_or_torn_tail() {
     for read in 1..=3 {
         let vfs = ReadFaultVfs::new(read, false);
-        write_magic(&vfs.inner, "00000001.log", MAGIC, true).unwrap();
+        write_magic(&vfs.inner, "00000001.log", MAGIC).unwrap();
         write_frame(
             &vfs.inner,
             "00000001.log",
@@ -445,7 +445,7 @@ fn wal_magic_header_and_payload_read_errors_are_not_eof_or_torn_tail() {
     // A hinted read must not rescan from zero on a genuine read failure.
     let vfs = Arc::new(ReadFaultVfs::new(usize::MAX, false));
     let payload = br#"{"lsn":1,"commit_ts":1,"ops":[]}"#;
-    write_magic(&vfs.inner, "00000001.log", MAGIC, true).unwrap();
+    write_magic(&vfs.inner, "00000001.log", MAGIC).unwrap();
     write_frame(&vfs.inner, "00000001.log", payload);
     let mut wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "", 0).unwrap();
     assert_eq!(wal.records_after(0, 1).unwrap().len(), 1);

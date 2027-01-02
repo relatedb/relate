@@ -102,6 +102,7 @@ fn a_scan_refuses_an_offset_inside_the_header_or_past_the_end() {
                 from_lsn: 0,
                 limit: usize::MAX,
                 last_ts: &mut last_ts,
+                expect_lsn: None,
             },
             SegSource {
                 id: 1,
@@ -143,7 +144,7 @@ fn a_read_only_scan_records_no_trim_for_a_torn_tail_and_a_writable_one_does() {
         ro.trims.is_empty(),
         "a read-only scan never schedules a trim"
     );
-    assert!(!ro.trimmed_active);
+    assert!(ro.active_tail_kind.is_none());
     assert_eq!(ro.lsn, 2);
 
     let rw = scan_segments(&*vfs, "", &[1], 0, ScanMode::Writable).unwrap();
@@ -152,7 +153,7 @@ fn a_read_only_scan_records_no_trim_for_a_torn_tail_and_a_writable_one_does() {
         1,
         "a writable scan schedules the tail for trimming"
     );
-    assert!(rw.trimmed_active);
+    assert!(rw.active_tail_kind.is_some());
     assert_eq!(rw.lsn, 2);
 }
 

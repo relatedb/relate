@@ -22,12 +22,12 @@ fn append_torn_frame(path: &std::path::Path) {
 #[test]
 fn wal_open_notifying_hands_each_trim_to_the_callback() {
     let vfs = Arc::new(MemoryVfs::new());
-    write_magic(&*vfs, "00000001.log", MAGIC, true).unwrap();
+    write_magic(&*vfs, "00000001.log", MAGIC).unwrap();
     vfs.open("00000001.log", VfsOpen::append_create())
         .unwrap()
         .write_all(&[1, 2])
         .unwrap();
-    write_magic(&*vfs, "00000002.log", MAGIC, true).unwrap();
+    write_magic(&*vfs, "00000002.log", MAGIC).unwrap();
 
     let mut seen = Vec::new();
     let (_wal, trimmed_tails) = Wal::open_notifying(
@@ -54,12 +54,12 @@ fn wal_torn_closed_tail_is_trimmed_to_the_committed_prefix() {
     // on a just-rotated *closed* segment. Recovery keeps the intact prefix and
     // trims the torn 2-byte suffix instead of failing closed.
     let vfs = Arc::new(MemoryVfs::new());
-    write_magic(&*vfs, "00000001.log", MAGIC, true).unwrap();
+    write_magic(&*vfs, "00000001.log", MAGIC).unwrap();
     vfs.open("00000001.log", VfsOpen::append_create())
         .unwrap()
         .write_all(&[1, 2])
         .unwrap();
-    write_magic(&*vfs, "00000002.log", MAGIC, true).unwrap();
+    write_magic(&*vfs, "00000002.log", MAGIC).unwrap();
 
     let (wal, trimmed_tails) = Wal::open_with_report(
         Arc::clone(&vfs) as Arc<dyn Vfs>,
@@ -421,7 +421,7 @@ fn short_closed_segment_magic_prefix_is_frameless_and_other_content_fails() {
         .unwrap()
         .write_all(b"XYZ")
         .unwrap();
-    write_magic(&*vfs, "wal/00000002.log", MAGIC, true).unwrap();
+    write_magic(&*vfs, "wal/00000002.log", MAGIC).unwrap();
     let err = open_error(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal");
     assert!(
         err.to_string().contains("truncated WAL magic"),
@@ -441,7 +441,7 @@ fn short_closed_segment_magic_prefix_is_frameless_and_other_content_fails() {
         .unwrap()
         .write_all(&MAGIC[..3])
         .unwrap();
-    write_magic(&*vfs, "wal/00000002.log", MAGIC, true).unwrap();
+    write_magic(&*vfs, "wal/00000002.log", MAGIC).unwrap();
     let wal = Wal::open(vfs as Arc<dyn Vfs>, "wal", 0).unwrap();
     assert_eq!(wal.lsn, 0);
     assert!(wal.replay(0).unwrap().is_empty());
@@ -507,9 +507,14 @@ fn open_trims_zero_filled_tail_on_active_segment() {
 }
 
 /// A zero-filled tail on a closed segment (left by a relaxed rotation) is
-/// trimmed like an incomplete frame; the active segment's records survive.
+/// trimmed like an incomplete frame: when earlier frames stay intact, the
+/// active segment's contiguous records survive; when an earlier frame itself
+/// was lost, recovery stops at the last contiguous prefix and never applies
+/// frames above the LSN hole (INV-DUR-3(3)).
 #[test]
 fn open_trims_zero_filled_tail_on_closed_segment_after_relaxed_rotate() {
+    // Intact frame 1 followed by a zero-filled tail in segment 1, then frame 2
+    // in segment 2: the zero tail is trimmed and both contiguous frames survive.
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     let mut wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
     wal.append_record(1, &[RedoOp::DeleteNode { id: 7 }])
@@ -518,6 +523,29 @@ fn open_trims_zero_filled_tail_on_closed_segment_after_relaxed_rotate() {
     wal.append_record(2, &[]).unwrap();
     drop(wal);
     let closed = "wal/00000001.log";
+    let mut with_tail = crate::vfs::read_to_vec(&*vfs, closed).unwrap();
+    with_tail.extend_from_slice(&[0u8; 32]);
+    vfs.open(closed, VfsOpen::create_truncate())
+        .unwrap()
+        .write_all(&with_tail)
+        .unwrap();
+    let wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
+    assert_eq!(wal.lsn, 2);
+    let recs = wal.replay(0).unwrap();
+    assert_eq!(recs.len(), 2);
+    assert_eq!((recs[0].lsn, recs[0].commit_ts), (1, 1));
+    assert_eq!((recs[1].lsn, recs[1].commit_ts), (2, 2));
+
+    // When frame 1 itself is lost to zero-fill, frame 2 sits above an LSN hole:
+    // recovery must stop at prefix 0 and trim frame 2 rather than apply a
+    // non-prefix state.
+    let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
+    let mut wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
+    wal.append_record(1, &[RedoOp::DeleteNode { id: 7 }])
+        .unwrap();
+    wal.rotate_relaxed().unwrap();
+    wal.append_record(2, &[]).unwrap();
+    drop(wal);
     let len = vfs.metadata(closed).unwrap().len;
     let mut image = MAGIC.to_vec();
     image.resize(len as usize, 0);
@@ -526,11 +554,8 @@ fn open_trims_zero_filled_tail_on_closed_segment_after_relaxed_rotate() {
         .write_all(&image)
         .unwrap();
     let wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
-    assert_eq!(wal.lsn, 2);
-    let recs = wal.replay(0).unwrap();
-    assert_eq!(recs.len(), 1);
-    assert_eq!((recs[0].lsn, recs[0].commit_ts), (2, 2));
-    assert!(recs[0].ops.is_empty());
+    assert_eq!(wal.lsn, 0);
+    assert!(wal.replay(0).unwrap().is_empty());
 }
 
 /// An all-zero 8-byte frame header followed by non-zero bytes is an

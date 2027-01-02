@@ -15,7 +15,7 @@ use relate_test_support::crash_vfs::{
 };
 
 use super::follow_model::FollowerSut;
-use super::open_pins::{run_killed_open, KilledOpenRun, LayoutVerdict, LitterVerdict, OpenVerdict};
+use super::open_pins::{run_killed_open, KilledOpenRun};
 use super::wal_model::{
     canonical_wal_state, many_ops, KilledStep, WalModelState, WalReferenceModel, WalTransition,
     OPEN_CALLS,
@@ -71,10 +71,6 @@ pub struct OpenKills {
     pub max_open_calls: usize,
     /// The fired kills whose open had a torn tail to repair.
     pub fired_repairing: usize,
-    /// The fired kills the layout pin permitted (one segment short).
-    pub layout_pins: usize,
-    /// The fired kills the litter pin permitted (a leftover temporary file).
-    pub litter_pins: usize,
 }
 
 impl OpenKills {
@@ -100,8 +96,6 @@ impl OpenKills {
         }
         self.max_open_calls = self.max_open_calls.max(other.max_open_calls);
         self.fired_repairing += other.fired_repairing;
-        self.layout_pins += other.layout_pins;
-        self.litter_pins += other.litter_pins;
     }
 
     fn record(&mut self, after: usize, run: &KilledOpenRun) {
@@ -112,10 +106,6 @@ impl OpenKills {
             self.fired_repairing += usize::from(run.repairing);
             self.fired_by_budget[after.min(OPEN_CALLS - 1)] += 1;
             self.fired_by_open_calls[run.open_calls.min(OPEN_CALLS)] += 1;
-        }
-        if let Ok(OpenVerdict { layout, litter }) = run.verdict {
-            self.layout_pins += usize::from(layout == LayoutVerdict::PinnedShortfall);
-            self.litter_pins += usize::from(matches!(litter, LitterVerdict::PinnedTmp { .. }));
         }
     }
 }
@@ -164,10 +154,10 @@ impl WalSut {
     /// Open the WAL with the process killed after `after` mutating calls, on
     /// a twin of the disk the last kill or cut left before any open repaired
     /// it (the current disk's kill image when none ran yet), restart, and
-    /// open again. The second open must give what a clean open of another
-    /// copy of the same disk gives, read in full (replay from 0, the live
-    /// segment count), up to the two pinned defects (`open_pins`). The budget may outlive the open: the run counts the
-    /// kills that fired, by budget and by the open's call count.
+    /// open again. The second open must match a clean open of another copy of
+    /// the same disk in full (LSN, digest, segment count, and directory file
+    /// listing). The budget may outlive the open: the run counts the kills
+    /// that fired, by budget and by the open's call count.
     ///
     /// The image is a snapshot, so a later append, reload or checkpoint on
     /// the live disk cannot change what this checks: the property is "a killed
@@ -176,16 +166,6 @@ impl WalSut {
     /// the next kill or cut replaces it, so several budgets are tried on one
     /// repairing disk. The live WAL takes a plain reopen, as `Reload` does,
     /// which is what the model predicts.
-    ///
-    /// The layout pin (REL8-4373) lets the killed twin hold one segment fewer
-    /// than a clean open. Nothing after it compares a segment count against
-    /// the model: a `KilledOpen` is drawn only once the layout is unknown, and
-    /// the model's `layout_known` never turns true again after a kill or a cut,
-    /// so `canonical_wal_state` carries no count (`segments: None`) from then
-    /// on, and the live WAL, which this step reopens plainly, is never the
-    /// shortfall disk. The LSN and the digest stay compared at every step; the
-    /// follow-on control in `wal_open_kill/pins.rs` runs the shortfall disk
-    /// itself through appends, a rotation and a power cut.
     fn killed_open(&mut self, after: usize) {
         let PreRepair {
             image,

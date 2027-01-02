@@ -282,8 +282,8 @@ fn the_strategy_kills_inside_the_open_and_the_census_notices_when_it_does_not() 
         drawn.open_kills.max_open_calls
     );
     eprintln!(
-        "fired where the open had a tail to repair: {}; pin hits: layout shortfall {}, temporary-file litter {}",
-        drawn.open_kills.fired_repairing, drawn.open_kills.layout_pins, drawn.open_kills.litter_pins
+        "fired where the open had a tail to repair: {}",
+        drawn.open_kills.fired_repairing
     );
     open_kill_floors(&drawn).expect("the drawn strategy clears the census floors");
     for arm in [OpenArm::NeverFires, OpenArm::PlainReload, OpenArm::OnlyZero] {

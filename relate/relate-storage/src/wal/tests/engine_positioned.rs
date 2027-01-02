@@ -181,7 +181,7 @@ fn the_unfixed_append_open_would_have_misplaced_the_frame() {
 #[test]
 fn opening_a_segment_refuses_a_length_other_than_the_tracked_offset() {
     let vfs = MemoryVfs::new();
-    write_magic(&vfs, "00000001.log", MAGIC, true).unwrap();
+    write_magic(&vfs, "00000001.log", MAGIC).unwrap();
     let short = open_positioned(&vfs, "00000001.log", 16)
         .err()
         .expect("a segment shorter than the tracked offset is refused");

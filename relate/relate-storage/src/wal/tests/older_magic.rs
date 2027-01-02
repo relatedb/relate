@@ -11,7 +11,7 @@ fn the_first_append_moves_off_a_legacy_magic_segment() {
     for (legacy, fresh) in [(b"MDBWAL01", MAGIC), (b"MDBWAL02", ONTOLOGY_MAGIC)] {
         let vfs = Arc::new(MemoryVfs::new());
         vfs.create_dir_all("wal").unwrap();
-        write_magic(&*vfs, "wal/00000001.log", legacy, true).unwrap();
+        write_magic(&*vfs, "wal/00000001.log", legacy).unwrap();
         let mut wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
         assert!(!wal.has_uncheckpointed());
 
