@@ -75,13 +75,19 @@ fn nearest_point_window_reads_only_the_page_without_a_radius() {
         NEAREST.to_owned(),
         NEAREST.replace("p.p,point({x:0.0,y:0.0})", "point({x:0.0,y:0.0}),p.p"),
     ] {
-        let result = check_nearest(&mut conn, &query, 3);
-        let node =
-            common::plan::served(plan(&result)).expect("the ordered source runs in the walker");
-        assert_eq!(common::plan::rung(node), Some(relate::KernelRung::Walker));
-        let metrics = common::plan::metrics(node).unwrap();
-        assert_eq!(metrics.rows, Some(3));
-        assert_eq!(metrics.db_hits, 3);
+        let profiled = check_nearest(&mut conn, &query, 3);
+        // The POINT index's streaming operator names itself and counts one
+        // node read per served leaf; the MATCH clause projects its page.
+        let plan = plan(&profiled);
+        let reads = common::plan::tree_metric(plan, |m| m.reads.node_reads);
+        assert_eq!(reads, 3, "{query}");
+        assert!(
+            common::plan::find_nodes_where(plan, |n| n.details.contains("served by places")).len()
+                == 1,
+            "{query}: the walk names its index: {plan:?}"
+        );
+        let rows = common::plan::tree_metric(plan, |m| m.rows.unwrap_or(0));
+        assert!(rows > 0);
     }
 }
 
@@ -327,8 +333,9 @@ fn nearest_point_window_plan_shape_is_one_walk_across_perturbations() {
         (NEAREST.replace("d, id", "d DESC, id"), false),
         (NEAREST.replace("d, id", "d, id DESC"), false),
         (NEAREST.replace("ORDER BY d", "ORDER BY d + 0"), false),
-        (NEAREST.replace(" RETURN", " WHERE p.i > 10 RETURN"), false),
-        (NEAREST.replace(":Place)", ":Place WHERE p.i > 10)"), false),
+        // A residual WHERE composes as a Filter under the walk: served.
+        (NEAREST.replace(" RETURN", " WHERE p.i > 10 RETURN"), true),
+        (NEAREST.replace(":Place)", ":Place WHERE p.i > 10)"), true),
         (
             NEAREST.replace("(p:Place)", "(p:Place)-[:NEAR]->(:Hub)"),
             false,
@@ -340,9 +347,19 @@ fn nearest_point_window_plan_shape_is_one_walk_across_perturbations() {
         let expected = run_with_params(&mut conn, &scan, params.clone()).rows;
         let profiled = run_with_params(&mut conn, &format!("PROFILE {query}"), params.clone());
         assert_eq!(profiled.rows, expected, "{query}");
-        let reads = common::plan::tree_metric(plan(&profiled), |m| m.reads.node_reads);
+        let tree = plan(&profiled);
+        let reads = common::plan::tree_metric(tree, |m| m.reads.node_reads);
         if served {
+            // The page-sized read count is the operator's signature: a scan
+            // cannot answer this 500-node label within it. The walk also
+            // names its POINT index on the operator.
             assert!(reads <= 40, "{query}: {reads}");
+            assert!(
+                common::plan::find_nodes_where(tree, |n| n.details.contains("served by places"))
+                    .len()
+                    == 1,
+                "{query}: the walk names its index"
+            );
         } else {
             assert!(reads >= 100, "{query}: {reads}");
         }
@@ -453,11 +470,21 @@ fn nearest_point_window_keeps_filters_other_orders_and_short_labels_on_the_scan(
         "UNWIND range(1,20) AS i CREATE (:Place:Plain {i:i,p:point({x:i,y:i})})",
     );
     run(&mut conn, PLACES);
+    // A residual WHERE is a Filter under the streaming walk: the page fills
+    // from the nearest passing rows without reading the whole label.
+    for query in [
+        NEAREST.replace(" RETURN", " WHERE p.i > 10 RETURN"),
+        NEAREST.replace(":Place)", ":Place WHERE p.i > 10)"),
+    ] {
+        check_nearest_within(&mut conn, &query, 3..=20);
+        assert_eq!(
+            common::rows::first_column_ints(&run(&mut conn, &query)),
+            [11, 12, 13]
+        );
+    }
     for query in [
         NEAREST.replace("LIMIT 3", "LIMIT 21"),
         NEAREST.replace("d, id", "d DESC, id"),
-        NEAREST.replace(" RETURN", " WHERE p.i > 10 RETURN"),
-        NEAREST.replace(":Place)", ":Place WHERE p.i > 10)"),
         NEAREST.replace("x:0.0", "x:p.i"),
         NEAREST.replace("x:0.0,y:0.0", "longitude:0.0,latitude:0.0"),
     ] {
@@ -534,8 +561,9 @@ fn nearest_point_window_bounds_k() {
     run(&mut conn, PLACES);
     let served = NEAREST.replace("LIMIT 3", "LIMIT 8192");
     check_nearest_within(&mut conn, &served, 8192..=8200);
+    // The streaming walk has no page cap: a larger page keeps streaming.
     let beyond = NEAREST.replace("LIMIT 3", "LIMIT 8193");
-    check_nearest(&mut conn, &beyond, 9000);
+    check_nearest_within(&mut conn, &beyond, 8193..=9000);
 }
 
 /// Atomic states of one store, flipped by a writer thread while readers
@@ -814,4 +842,39 @@ fn filtered_nearest_page_counts_one_read_across_widening() {
     assert_eq!(reads(&mut conn), vec![vec![Value::Int(1)]]);
     run(&mut conn, query);
     assert_eq!(reads(&mut conn), vec![vec![Value::Int(2)]]);
+}
+
+/// The ADR-1010 differential carried over from the retired filtered-page
+/// switch (ADR-1033): label, key name, boolean density and row count vary,
+/// and the filtered page equals its unindexed twin while the walk serves it.
+#[test]
+fn nearest_point_window_matches_the_scan_across_generated_schemas() {
+    for (label, key, every, rows) in [
+        ("Place", "ok", 4u64, 64usize),
+        ("Spot", "flag", 2, 300),
+        ("Site", "yes", 1, 37),
+        ("Zone", "on", 8, 1024),
+    ] {
+        let mut conn = connection();
+        run(
+            &mut conn,
+            &format!(
+                "UNWIND range(1,{rows}) AS i CREATE (:{label}:Plain \
+                 {{i:i, {key}: i % {every} = 0, p:point({{x:toFloat(i),y:0.0}})}})"
+            ),
+        );
+        run(
+            &mut conn,
+            &format!("CREATE POINT INDEX {label}_pts FOR (p:{label}) ON (p.p)"),
+        );
+        let query = format!(
+            "MATCH (p:{label}) WHERE p.{key} = true RETURN p.i AS id, \
+             point.distance(p.p,point({{x:0.0,y:0.0}})) AS d ORDER BY d, id LIMIT 3"
+        );
+        let expected = run(&mut conn, &query.replace(&format!(":{label}"), ":Plain")).rows;
+        let profiled = run(&mut conn, &format!("PROFILE {query}"));
+        assert_eq!(profiled.rows, expected, "{query}");
+        let reads = common::plan::tree_metric(plan(&profiled), |m| m.reads.node_reads);
+        assert!(reads <= 48, "{query} served the walk: {reads}");
+    }
 }

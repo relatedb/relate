@@ -1,20 +1,13 @@
 use std::collections::BTreeMap;
 
-use relate_core::{Error, Result, Value};
-use relate_front::parse_and_lower;
-use relate_planner::{plan, LogicalPlan};
-
 use super::plan::{LookupKey, PageBound, PhysicalOp};
+use super::plan_query;
 use super::try_compile_physical;
 use crate::consumer::{BatchFlow, RowConsumer, StreamSink};
 use crate::exec::test_support::exec_autocommit;
 use crate::exec::{execute_read_at, execute_read_streaming_at, ExecRequest, ReadAdmission};
 use crate::graph::Graph;
-
-fn plan_query(cypher: &str) -> LogicalPlan {
-    let q = parse_and_lower(cypher).expect("parse and lower");
-    plan(q, &mut |_| false).expect("plan")
-}
+use relate_core::{Error, Result, Value};
 
 struct TestConsumer {
     columns: Vec<String>,

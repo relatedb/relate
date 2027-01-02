@@ -190,8 +190,27 @@ impl Connection {
             stamps,
             has_absent_tokens,
         };
-        let plan =
-            crate::plan_coherence::AdmittedPlan::new(std::sync::Arc::new(logical), coherence);
+        // ADR-0914: an uncached statement (a `PROFILE`-prefixed one, most of
+        // them) compiles the same physical plan a cache miss does, under this
+        // same read guard, so the operators actually run narrate their own
+        // `PROFILE` metrics (ADR-1083 §S1) instead of the uncached tail's
+        // interpreter-only plan.
+        //
+        // Scoped, temporarily: only a plan containing the POINT nearest walk
+        // keeps its physical form here. Every other uncached shape stays on
+        // the interpreter's plan until uniform uncached admission lands; the
+        // ordered-index plan-shape guards still measure the interpreter's
+        // rungs, and attaching those plans here reds them.
+        let graph: &relate_executor::Graph = self.inner.graph.get(&read);
+        let schema = graph.schema_snapshot_arc();
+        let physical = relate_executor::try_compile_physical(&logical, graph, &schema)
+            .map(std::sync::Arc::new)
+            .filter(|plan| plan.has_point_nearest());
+        let plan = crate::plan_coherence::AdmittedPlan::with_physical(
+            std::sync::Arc::new(logical),
+            coherence,
+            physical,
+        );
         Ok((plan, stamp))
     }
 

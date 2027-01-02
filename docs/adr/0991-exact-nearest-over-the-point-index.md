@@ -115,3 +115,10 @@ here narrows to any `WHERE` beyond that one folded equality. The counter
 of [ADR-0957](./0957-index-read-counters-and-profile-attribution.md)
 applies to it as one read per served page; every other clause of this
 ADR stands unchanged.
+
+The nearest page is now a composable operator on the cached physical plan:
+[ADR-1085](./1085-point-nearest-scan-physical-operator.md) supersedes the
+candidate-source arm described here (its visit budget, its `k` cap and its
+retry rounds are deleted), and it supersedes
+[ADR-1033](./1033-filtered-nearest-over-the-point-index.md)'s filtered arm
+with it.

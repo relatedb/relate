@@ -6,7 +6,9 @@ use relate_names::{NamedToken, PropKeyId, SmallName};
 use relate_planner::LogicalPlan;
 
 use super::compile_ordered::{compile_ordered_root, OrderedShape};
-use super::plan::{LookupKey, OpenGuard, PageBound, PhysicalExpr, PhysicalOp, PhysicalPlan};
+use super::plan::{
+    LookupKey, NearestTie, OpenGuard, PageBound, PhysicalExpr, PhysicalOp, PhysicalPlan,
+};
 use crate::eval::bytecode::NodeBytecode;
 use crate::eval::ValueScope;
 use crate::graph::{Graph, SchemaSnapshot};
@@ -198,12 +200,71 @@ fn compile_case_b(
         );
     }
 
-    if order.len() > 1 {
+    if order.len() > 2 {
         return None;
     }
     let ordered = order.first();
     let (skip_cnt, limit_cnt) =
         parse_page_bounds(skip.as_ref(), limit.as_ref(), ordered.is_some())?;
+
+    // An `ORDER BY point.distance(n.key, origin) [ASC][, tie] LIMIT n` window
+    // lowers to the POINT index's streaming distance walk (ADR-1085); any
+    // other order falls through to the ordered index shapes (ADR-1083). A
+    // `USING SCAN` hint prunes every index alternative. The nearest walk
+    // stops reading at the page, so a residual predicate that could raise on
+    // a later candidate keeps the full scan (ADR-0308 parameter policy).
+    if !order.is_empty() && !node.force_scan && nearest_where_raise_free(node_var, &where_conjuncts)
+    {
+        if let Some(shape) = nearest_scan_shape(order, items, node_var, limit_cnt.is_some()) {
+            let (columns, phys_items) = compile_node_projections(items, node_var)?;
+            let var = node_var?;
+            let open_guard = OpenGuard::for_conjuncts(var, &where_conjuncts);
+            let label = label_box.clone()?;
+            let seek_hint = single_equality_hint(node_var, &entries, &where_conjuncts);
+            let scan = PhysicalOp::PointNearestScan {
+                label,
+                key: shape.key,
+                origin: shape.origin,
+                tie: shape.tie,
+                seek_hint,
+                out_slot: 0,
+            };
+            let filtered = if !entries.is_empty() || !where_conjuncts.is_empty() {
+                let code = NodeBytecode::compile_entries_and_exprs_in_scope(
+                    node_var,
+                    entries,
+                    where_conjuncts,
+                    ValueScope::none(),
+                )?;
+                PhysicalOp::Filter {
+                    input: Box::new(scan),
+                    slot: 0,
+                    predicate: code,
+                }
+            } else {
+                scan
+            };
+            let mut root = PhysicalOp::Project {
+                input: Box::new(filtered),
+                items: phys_items,
+                slot_count: 1,
+            };
+            if skip_cnt != PageBound::Const(0) || limit_cnt.is_some() {
+                root = PhysicalOp::Limit {
+                    input: Box::new(root),
+                    skip: skip_cnt.clone(),
+                    limit: limit_cnt.clone(),
+                };
+            }
+            return Some(PhysicalPlan {
+                columns: columns.into(),
+                root,
+                return_clause: 1,
+                pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+                open_guard,
+            });
+        }
+    }
 
     if let Some(order_item) = ordered {
         // The interpreter's ordered rung stops reading once the page is full
@@ -214,6 +275,11 @@ fn compile_case_b(
         // would hide an error the interpreter raises.
         let var = node_var?;
         if !items.iter().all(|it| cannot_fail_over_node(&it.expr, var)) {
+            return None;
+        }
+        // Two order keys are the nearest shape's distance + tie; they were
+        // already decided above (a non-nearest second key declines).
+        if order.len() != 1 {
             return None;
         }
         let open_guard = OpenGuard::for_conjuncts(var, &where_conjuncts);
@@ -786,4 +852,128 @@ fn lower_node_expr(expr: &Expr, node_var: Option<&SmallName>) -> PhysicalExpr {
             bindings: slot_bindings(node_var),
         },
     }
+}
+
+struct NearestShape {
+    key: Box<str>,
+    origin: Box<Expr>,
+    tie: NearestTie,
+}
+
+/// Recognise the one ordered shape the POINT index serves (ADR-1085): the
+/// clause's first `ORDER BY` key ascending is `point.distance(n.key, origin)`
+/// (either operand order), `origin` is a seek-constant point or a
+/// `point({x, y})` map of seek constants, the optional second key ascending
+/// names a direct property of `n` (or `id(n)`), and every projected item is
+/// raise-free over `n` — the walk stops reading rows past the page, so an
+/// expression that could raise on a later candidate must keep the full scan
+/// (the interpreter's window projects every candidate). The distance item is
+/// exempt: the walk declines a label carrying a malformed Cartesian point, so
+/// it only yields distances that answer.
+fn nearest_scan_shape(
+    order: &[relate_ir::OrderItem],
+    items: &[relate_ir::Projection],
+    node_var: Option<&SmallName>,
+    has_limit: bool,
+) -> Option<NearestShape> {
+    let var = node_var?;
+    if !has_limit {
+        return None;
+    }
+    let [first, rest @ ..] = order else {
+        return None;
+    };
+    if !first.ascending {
+        return None;
+    }
+    let shadowed = crate::exec::scope::shadowed_names(items);
+    let distance =
+        crate::exec::order_basis::resolve_projected_order_expr(&first.expr, items, &shadowed)?;
+    let args = crate::eval::named_call(distance, "point.distance", 2)?;
+    if !items
+        .iter()
+        .all(|it| it.expr == *distance || relate_ir::cannot_fail_over_node(&it.expr, var))
+    {
+        return None;
+    }
+    let ((found, key), origin) = relate_ir::orient_side(relate_ir::var_prop, &args[0], &args[1])?;
+    if found != var || !origin_is_point_constant(origin) {
+        return None;
+    }
+    let tie = match rest {
+        [] => NearestTie::NodeId,
+        [second] if second.ascending => nearest_tie(
+            crate::exec::order_basis::resolve_projected_order_expr(&second.expr, items, &shadowed)?,
+            var,
+        )?,
+        _ => return None,
+    };
+    Some(NearestShape {
+        key: key.to_string().into_boxed_str(),
+        origin: Box::new(origin.clone()),
+        tie,
+    })
+}
+
+/// Whether every conjunct the nearest page evaluates can raise on no row —
+/// the plan-time parameter policy (ADR-0308: missing parameters are rejected
+/// at admission) over the one shared primitive.
+fn nearest_where_raise_free(node_var: Option<&SmallName>, conjuncts: &[&Expr]) -> bool {
+    let var = node_var.map(ToString::to_string);
+    let own = |name: &str| var.as_deref() == Some(name);
+    conjuncts
+        .iter()
+        .all(|conjunct| relate_ir::cannot_raise_over(conjunct, own))
+}
+
+/// The single-property equality the clause carries (an inline pattern entry
+/// first, then a `WHERE n.k = v` conjunct), if any — the access path the walk
+/// prices itself against at open.
+fn single_equality_hint(
+    node_var: Option<&SmallName>,
+    entries: &[(NamedToken<PropKeyId>, &Expr)],
+    where_conjuncts: &[&Expr],
+) -> Option<(Box<str>, LookupKey)> {
+    for (key, value) in entries {
+        if let Some(lookup) = extract_lookup_key(value) {
+            return Some((key.0.to_string().into_boxed_str(), lookup));
+        }
+    }
+    let var = node_var?;
+    where_conjuncts.iter().find_map(|conjunct| {
+        is_var_prop_equality(conjunct, var).map(|(prop, lookup)| (prop.into_boxed_str(), lookup))
+    })
+}
+
+fn origin_is_point_constant(origin: &Expr) -> bool {
+    if origin.is_seek_const() {
+        return true;
+    }
+    matches!(
+        crate::eval::named_call(origin, "point", 1),
+        Some([Expr::Map(coords)])
+            if coords.len() == 2 && coords.iter().all(|(_, v)| v.is_seek_const())
+    )
+}
+
+/// The tie key: `id(n)` (or nothing, both ascending node id) or one direct
+/// property of `n`, the two forms the walk orders a distance tie by.
+fn nearest_tie(expr: &Expr, var: &SmallName) -> Option<NearestTie> {
+    if let Expr::Property {
+        expr: inner,
+        key,
+        key_id,
+        ..
+    } = expr
+    {
+        if let Expr::Variable(v) = inner.as_ref() {
+            if v == var {
+                return Some(NearestTie::Prop((key.clone(), *key_id)));
+            }
+        }
+    }
+    if relate_ir::id_call_variable(expr).is_some_and(|v| v == var) {
+        return Some(NearestTie::NodeId);
+    }
+    None
 }

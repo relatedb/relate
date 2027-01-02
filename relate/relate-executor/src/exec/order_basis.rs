@@ -4,14 +4,12 @@
 use std::collections::HashSet;
 
 use relate_ir::{
-    cannot_fail_over_node, collect_safe_element_vars, id_call_variable, orient_side, var_prop,
-    Expr, OrderItem, Projection,
+    cannot_fail_over_node, collect_safe_element_vars, id_call_variable, var_prop, Expr, OrderItem,
+    Projection,
 };
 use relate_names::SmallName;
 
-use super::classification::{may_cut, ProjectionFields};
 use super::scope::{names_output, reads_incoming_only};
-use crate::eval::named_call;
 use crate::graph::Extremum;
 
 /// What a start-node or relationship candidate stream is ordered by — the first
@@ -27,16 +25,6 @@ pub(crate) enum OrderBasis {
         var: SmallName,
         direction: Extremum,
         extra_vars: Vec<SmallName>,
-    },
-    /// All candidates through the kth distance, including the cutoff ties,
-    /// `k` being the page's `skip + limit`. The bound expressions stay
-    /// unresolved (like `origin`) until the arm evaluates them.
-    Nearest {
-        var: SmallName,
-        key: SmallName,
-        origin: Box<Expr>,
-        skip: Option<Box<Expr>>,
-        limit: Box<Expr>,
     },
     /// `var.key` from its smallest (`Min`) or largest (`Max`) end: the order a range index walk
     /// delivers its buckets in. A full window stops the walk at a bucket
@@ -55,9 +43,7 @@ impl OrderBasis {
     /// The node variable the basis orders.
     pub(crate) fn var(&self) -> &SmallName {
         match self {
-            OrderBasis::Id { var, .. }
-            | OrderBasis::Nearest { var, .. }
-            | OrderBasis::Property { var, .. } => var,
+            OrderBasis::Id { var, .. } | OrderBasis::Property { var, .. } => var,
         }
     }
 }
@@ -85,77 +71,6 @@ pub(crate) fn single_id_extremum(items: &[Projection]) -> Option<OrderBasis> {
         var,
         direction,
         extra_vars: Vec::new(),
-    })
-}
-
-/// A distance alias, optionally accompanied by direct properties of the
-/// same node. The sink has already rejected duplicate output names.
-pub(super) fn nearest_basis(fields: &ProjectionFields<'_>) -> Option<OrderBasis> {
-    let [first, rest @ ..] = fields.order else {
-        return None;
-    };
-    if !may_cut(fields) || fields.where_clause.is_some() || !first.ascending {
-        return None;
-    }
-    let Expr::Variable(name) = &first.expr else {
-        return None;
-    };
-    let distance = fields
-        .items
-        .iter()
-        .enumerate()
-        .position(|(index, item)| name.with_str(|text| names_output(item, index, text)))?;
-    let args = named_call(&fields.items[distance].expr, "point.distance", 2)?;
-    let ((var, key), origin) = orient_side(var_prop, &args[0], &args[1])?;
-    for (index, item) in fields.items.iter().enumerate() {
-        if index == distance {
-            continue;
-        }
-        // A skipped row must not hide an error in another projection.
-        if !cannot_fail_over_node(&item.expr, var) {
-            return None;
-        }
-        // The walk's page is projected off each returned node, so every other
-        // item must read that node directly.
-        if var_prop(&item.expr).is_none_or(|(item_var, _)| item_var != var) {
-            return None;
-        }
-    }
-    let second_named = match rest {
-        [] => true,
-        [second] if second.ascending => match &second.expr {
-            Expr::Variable(v) if v != name => v.with_str(|text| {
-                fields
-                    .items
-                    .iter()
-                    .enumerate()
-                    .any(|(index, item)| names_output(item, index, text))
-            }),
-            _ => false,
-        },
-        _ => false,
-    };
-    if !second_named {
-        return None;
-    }
-    if !origin.is_seek_const() {
-        let [Expr::Map(coords)] = crate::eval::named_call(origin, "point", 1)? else {
-            return None;
-        };
-        if coords.len() != 2 || !coords.iter().all(|(_, v)| v.is_seek_const()) {
-            return None;
-        }
-    }
-    let limit = fields.limit?;
-    if !limit.is_seek_const() || !fields.skip.is_none_or(Expr::is_seek_const) {
-        return None;
-    }
-    Some(OrderBasis::Nearest {
-        var: var.clone(),
-        key: key.clone(),
-        origin: Box::new(origin.clone()),
-        skip: fields.skip.map(|skip| Box::new(skip.clone())),
-        limit: Box::new(limit.clone()),
     })
 }
 
@@ -205,7 +120,7 @@ pub(crate) fn order_basis_of(
 /// - A bare variable matching multiple aliases is ambiguous and returns `None`.
 /// - Any other expression is accepted only if none of its referenced variables
 ///   are in `shadowed` (so it reads the incoming row directly).
-fn resolve_projected_order_expr<'a>(
+pub(crate) fn resolve_projected_order_expr<'a>(
     expr: &'a Expr,
     items: &'a [Projection],
     shadowed: &HashSet<String>,

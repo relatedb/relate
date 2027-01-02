@@ -88,6 +88,17 @@ impl LadderFacts {
             frontier_decline: None,
         }
     }
+
+    /// A clause the physical operator layer ran as its batch
+    /// scan/filter/project pipeline (ADR-0914): the same `batched` fact the
+    /// interpreter's batch chain records, with no kernel rung — the physical
+    /// plan holds the access path, not a ladder rung.
+    pub(crate) fn physical_batch_chain() -> Self {
+        LadderFacts {
+            operator: MatchOperator::BatchChain,
+            frontier_decline: None,
+        }
+    }
 }
 
 /// Whether `patterns` is a single-pattern, single-node clause whose

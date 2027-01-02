@@ -87,7 +87,6 @@ limit-const relate/relate-executor/src/exec/morsel_pipeline_count.rs::MAX_HUB_SP
 limit-const relate/relate-executor/src/exec/morsel_two_hop_intersect.rs::MAX_INTERSECT_ENDPOINTS -- predates the limits table; re-point it to a row or justify it
 limit-const relate/relate-executor/src/exec/walk_sampler.rs::MAX_START_SAMPLES -- predates the limits table; re-point it to a row or justify it
 limit-const relate/relate-executor/src/graph/contains_memo.rs::CONTAINS_MEMO_CAP -- predates the limits table; re-point it to a row or justify it
-limit-const relate/relate-executor/src/graph/declared/point_nearest.rs::MAX_K -- cap on the candidate pool a nearest-point query asks for; a resource row for a later slice
 limit-const relate/relate-executor/src/graph/fulltext_edit_journal.rs::EDIT_JOURNAL_CAP -- predates the limits table; re-point it to a row or justify it
 limit-const relate/relate-executor/src/graph/key_stats/build.rs::MAX_SCAN_KEYS -- predates the limits table; re-point it to a row or justify it
 limit-const relate/relate-executor/src/graph/key_stats/gate.rs::MAX_TEXT_BYTES -- predates the limits table; re-point it to a row or justify it
