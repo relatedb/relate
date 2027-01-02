@@ -398,7 +398,12 @@
    "prefixes": [
     "relate/relate-executor/src/overlay/writes",
     "relate/relate-executor/src/pattern",
-    "relate/relate-executor/src/pattern_walk/",
+    "relate/relate-executor/src/pattern_walk/"
+   ]
+  },
+  {
+   "id": "executor-physical",
+   "prefixes": [
     "relate/relate-executor/src/physical/"
    ]
   },

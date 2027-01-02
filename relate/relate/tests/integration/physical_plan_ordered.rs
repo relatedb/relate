@@ -413,3 +413,91 @@ fn a_store_with_a_wal_tail_past_its_checkpoint_answers_identically() {
     let (_d_on, mut on) = reopen(&[PreviewFeature::PhysicalPlan]);
     compare_all(&mut off, &mut on, &case);
 }
+
+/// A projection, ORDER key or residual conjunct that can raise on a row
+/// beyond the page still raises, as it does on the interpreter, which
+/// evaluates every row: the lowering declines such a statement.
+#[test]
+fn an_expression_that_can_raise_beyond_the_page_raises_as_on_the_interpreter() {
+    let setup = [
+        "CREATE RANGE INDEX ix_raise FOR (n:Raise) ON (n.k)",
+        "UNWIND range(1, 40) AS i CREATE (:Raise {k: CASE WHEN i % 9 = 0 THEN null ELSE i END, v: CASE WHEN i = 35 THEN 0 ELSE i END})",
+        // No covering index: the bounded in-plan `TopK` shape.
+        "UNWIND range(1, 40) AS i CREATE (:Plain {k: CASE WHEN i % 9 = 0 THEN null ELSE i END, v: CASE WHEN i = 35 THEN 0 ELSE i END})",
+    ];
+    let (mut off, mut on) = (connection(), gated());
+    for statement in setup {
+        run(&mut off, statement);
+        run(&mut on, statement);
+    }
+    let mut queries = Vec::new();
+    for (label, dir, bound) in itertools_product() {
+        for (proj, order, filter) in [
+            ("1 / n.v, n.k", "n.k", ""),
+            ("n.k", "n.k", ""),
+            ("n.k", "n.k", "WHERE 1 / n.v > 0 "),
+            ("n.k", "n.k", "WHERE n.k > 0 AND 1 / n.v > 0 "),
+            ("n.k", "n.k", "WHERE 1 / n.v > $z "),
+            ("n.k, n.v", "n.k", "WHERE n.v > 0 "),
+            ("n.k", "n.k", "WHERE n.v <> 0 AND 1 / n.v > 0 "),
+            ("n.k, n.v", "n.k, 1 / n.v", ""),
+            ("n.k", "1 / n.v", ""),
+            ("n.k, n.v", "n.k", "WHERE n.v > $z "),
+        ] {
+            let filter = match (filter.is_empty(), bound.is_empty()) {
+                (_, true) => filter.to_string(),
+                (true, false) => format!("WHERE {bound} "),
+                (false, false) => format!("{filter}AND {bound} "),
+            };
+            for page in [" LIMIT 2", " SKIP 1 LIMIT $l"] {
+                queries.push(format!(
+                    "MATCH (n:{label}) {filter}RETURN {proj} ORDER BY {order}{dir}{page}"
+                ));
+            }
+        }
+        queries.push(format!(
+            "MATCH (n:{label} WHERE 1 / n.v > 0) RETURN n.k ORDER BY n.k{dir} LIMIT 2"
+        ));
+    }
+    // Single-row aggregate shapes stop at the first qualifying row: a
+    // residual that can raise on a row never read still raises.
+    for label in ["Raise", "Plain"] {
+        for agg in [
+            "min(id(n))",
+            "max(id(n))",
+            "min(n.k)",
+            "max(n.k)",
+            "count(n.k)",
+        ] {
+            for filter in [
+                "",
+                "WHERE 1 / n.v > 0 ",
+                "WHERE 1 / n.v > $z ",
+                "WHERE n.v > $z ",
+            ] {
+                queries.push(format!("MATCH (n:{label}) {filter}RETURN {agg}"));
+            }
+        }
+    }
+    assert!(queries.len() > 100);
+    for query in &queries {
+        for z in [0, -1] {
+            let args = params(&[("z", int(z)), ("l", int(2))]);
+            assert_same(&mut off, &mut on, query, &args);
+        }
+    }
+}
+
+/// Label x direction x non-null bound: the index-served window (sort
+/// elided past a non-null guard) and the unindexed `TopK` shape.
+fn itertools_product() -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut out = Vec::new();
+    for label in ["Raise", "Plain"] {
+        for dir in ["", " DESC"] {
+            for bound in ["", "n.k IS NOT NULL", "n.k > 3"] {
+                out.push((label, dir, bound));
+            }
+        }
+    }
+    out
+}

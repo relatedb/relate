@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use relate_core::Value;
 
 use super::plan::{PageBound, PhysicalOp};
-use super::test_support::{any_op, compile, plan_query, run_at, run_both};
+use super::test_support::{compile, plan_query, run_at, run_both};
 use super::PhysicalPlan;
 use crate::exec::test_support::exec_autocommit;
 use crate::exec::{execute_read_at, ExecRequest, ReadAdmission};
@@ -190,22 +190,27 @@ fn ordered_answers_match_the_interpreter_across_shapes() {
 }
 
 #[test]
-fn residual_the_bytecode_cannot_express_runs_as_filter_expr() {
+fn a_residual_that_can_raise_carries_an_open_guard() {
     let g = items_graph(2);
     let q = "MATCH (n:Item) WHERE n.v = 3 OR n.k = 5 RETURN n.k ORDER BY n.k";
     compile(&g, q).expect("lowers");
     run_both(&g, q, &BTreeMap::new());
-    // `size(toString(n.v)) = 1` has no bytecode form: it runs as FilterExpr.
+    // `size(toString(n.v)) = 1` can raise on a skipped row: the interpreter's
+    // ordered rung declines it, so the plan carries an open-time guard.
     let q2 = "MATCH (n:Item) WHERE size(toString(n.v)) = 1 RETURN n.k ORDER BY n.k";
-    let phys2 = compile(&g, q2).expect("lowers");
+    let phys2 = compile(&g, q2).expect("lowers; the open decides");
     assert!(
-        any_op(&phys2.root, &|op| matches!(
-            op,
-            PhysicalOp::FilterExpr { .. }
-        )),
-        "general residual lowers to FilterExpr"
+        phys2.open_guard.is_some(),
+        "a conjunct that can raise is guarded"
     );
-    run_both(&g, q2, &BTreeMap::new());
+    // `(1 / n.v) IN $p` has a raising LHS, so it must NOT be exempted by the
+    // `lhs IN $param` carve-out.
+    let q3 = "MATCH (n:Item) WHERE (1 / n.v) IN $p RETURN n.k ORDER BY n.k LIMIT 2";
+    let phys3 = compile(&g, q3).expect("lowers; the open decides");
+    assert!(
+        phys3.open_guard.is_some(),
+        "IN $param with a raising LHS must carry an open guard"
+    );
 }
 
 #[test]
@@ -753,4 +758,51 @@ fn literal_page_bounds_take_the_interpreters_sign_and_width_validation() {
     );
     // A float literal is not an integer bound at all.
     assert_eq!(bounds(None, Some(Expr::Float(1.0))), None);
+}
+
+/// The interpreter's ordered rung stops reading when the page is full and so
+/// needs every item and conjunct raise-free on the rows it skips; the
+/// lowering holds the same line: a fallible item declines at compile, a
+/// conjunct whose safety depends on a parameter declines at open.
+#[test]
+fn an_expression_that_can_raise_declines_the_physical_plan() {
+    use crate::overlay::ExecGraph;
+
+    let g = items_graph(2);
+    for q in [
+        "MATCH (n:Item) RETURN 1 / n.v, n.k ORDER BY n.k LIMIT 2",
+        "MATCH (n:Item) RETURN n.k + 1 ORDER BY n.k LIMIT 2",
+    ] {
+        assert!(compile(&g, q).is_none(), "must not lower: {q}");
+    }
+
+    let schema = g.schema_snapshot();
+    let admitted = g.pin_now().unwrap();
+    let open = |q: &str, params: &BTreeMap<String, Value>| {
+        let phys = compile(&g, q).unwrap_or_else(|| panic!("lowers: {q}"));
+        phys.open(
+            &ExecGraph::read_at(&g, admitted.ts()).with_schema(&schema),
+            params,
+        )
+        .is_some()
+    };
+    let bound = |v: Value| BTreeMap::from([("p".to_string(), v)]);
+    let raising = "MATCH (n:Item) WHERE 1 / n.v > 0 RETURN n.k ORDER BY n.k LIMIT 2";
+    assert!(
+        !open(raising, &BTreeMap::new()),
+        "a division can raise on a skipped row"
+    );
+    let q = "MATCH (n:Item) WHERE n.v > $p RETURN n.k ORDER BY n.k LIMIT 2";
+    assert!(
+        open(q, &bound(Value::Int(1))),
+        "a bound integer cannot raise"
+    );
+    assert!(
+        !open(q, &BTreeMap::new()),
+        "an unbound parameter is not proven raise-free"
+    );
+    let plain = "MATCH (n:Item) WHERE n.v > 1 RETURN n.k ORDER BY n.k LIMIT 2";
+    let (guarded, plain) = (compile(&g, q).unwrap(), compile(&g, plain).unwrap());
+    assert!(guarded.open_guard.is_some() && plain.open_guard.is_none());
+    assert!(guarded.estimated_bytes() > plain.estimated_bytes());
 }

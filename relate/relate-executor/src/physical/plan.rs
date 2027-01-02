@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use relate_core::{Error, NodeId, Result, Value};
-use relate_names::{NamedToken, PropKeyId};
+use relate_ir::{in_parameter_rhs_only_failure, where_cannot_fail, Expr};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use crate::eval::bytecode::NodeBytecode;
 use crate::graph::{OrderedPostedWalk, OrderedWalkStart};
@@ -862,6 +863,52 @@ pub struct PhysicalPlan {
     /// (`MATCH (n:L {p: $x})`) that must satisfy [`crate::props::check_property_value`]
     /// at execution entry (LABS-668).
     pub(crate) pattern_prop_params: Box<[Box<str>]>,
+    /// Residual conjuncts of an ordered top-k plan that can raise for some
+    /// parameter values; the plan opens only when they cannot on the bound
+    /// parameters, so an error on a row beyond the page still raises.
+    pub(crate) open_guard: Option<OpenGuard>,
+}
+
+/// The conjuncts whose safety depends on the bound parameters, and the one
+/// node variable they range over.
+#[derive(Debug)]
+pub(crate) struct OpenGuard {
+    pub(crate) var: SmallName,
+    pub(crate) conjuncts: Box<[Expr]>,
+}
+
+impl OpenGuard {
+    /// The guard for `conjuncts` over `var`: those not raise-free without a
+    /// parameter value are decided at open on the bound parameters, so a
+    /// conjunct that can never pass costs one open-time check and the
+    /// statement runs on the interpreter. `None` when every conjunct is
+    /// raise-free outright.
+    pub(crate) fn for_conjuncts(var: &SmallName, conjuncts: &[&Expr]) -> Option<Self> {
+        let no_params = BTreeMap::new();
+        let pending: Box<[Expr]> = conjuncts
+            .iter()
+            .filter(|c| {
+                !in_parameter_rhs_only_failure(c, var) && !where_cannot_fail(c, var, &no_params)
+            })
+            .map(|c| (*c).clone())
+            .collect();
+        (!pending.is_empty()).then(|| Self {
+            var: var.clone(),
+            conjuncts: pending,
+        })
+    }
+
+    fn holds(&self, params: &BTreeMap<String, Value>) -> bool {
+        self.conjuncts
+            .iter()
+            .all(|c| where_cannot_fail(c, &self.var, params))
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.var.with_str(str::len)
+            + self.conjuncts.len() * std::mem::size_of::<Expr>()
+    }
 }
 
 impl PhysicalPlan {
@@ -872,6 +919,9 @@ impl PhysicalPlan {
         view: &ExecGraph<'_>,
         params: &BTreeMap<String, Value>,
     ) -> Option<OpenedWalks<'a>> {
+        if self.open_guard.as_ref().is_some_and(|g| !g.holds(params)) {
+            return None;
+        }
         self.root.open(view, params)
     }
 
@@ -886,6 +936,13 @@ impl PhysicalPlan {
             .iter()
             .map(|p| p.len() + std::mem::size_of::<Box<str>>())
             .sum::<usize>();
-        std::mem::size_of::<Self>() + col_bytes + param_bytes + self.root.estimated_bytes()
+        std::mem::size_of::<Self>()
+            + col_bytes
+            + param_bytes
+            + self.root.estimated_bytes()
+            + self
+                .open_guard
+                .as_ref()
+                .map_or(0, OpenGuard::estimated_bytes)
     }
 }
