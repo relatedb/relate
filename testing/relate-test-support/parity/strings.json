@@ -1,0 +1,1817 @@
+{
+ "comment": "The string-hardening case set of the cross-surface parity gate (ADR-1054): read by every surface's runner, never copied. `input` arrives as the parameter $s (a JSON string, so \\uXXXX escapes); `<<input>>` in a statement or setup line is replaced by the input text (identifier positions cannot take a parameter); `input_wire` is a parameter only a wire surface can carry. `expected` is {\"value\": X} (plain JSON: an integer is an integer, a fraction a float), {\"error\": {neo4j_code, message_contains}} or \"undecided\". A case is decided only by a recorded source, and `rationale` names it (hand-written expectations are governed by ADR-1089): `<doc path:line> - <documented semantic>` where a document in this repository decides it, or `neo4j-2026.09.0 CYPHER 25 - <observation>` where the documents are silent and the reference server under CYPHER 25 is authoritative (ADR-0002; Neo4j is never a CI dependency, only the committed values). The value is never taken from what this engine returns. `expected` {\"rows\": [[..]]} is every row in order. A case nothing decides is undecided: it runs on every surface, only cross-surface equality is asserted, and its answers are printed in a summary when the run ends: it is never skipped or allowlisted. `same_as` asserts that this case answers like another on the same surface. An `input_wire` case is liveness-only: the Rust API cannot carry it, a wire surface\u0027s reply is recorded as observed and never expected, and the runners assert only that the server stays up and still answers RETURN 1; no equality is asserted for it.",
+ "cases": [
+  {
+   "id": "ascii-toupper",
+   "input": "hello",
+   "statement": "RETURN toUpper($s) AS r",
+   "expected": {
+    "value": "HELLO"
+   },
+   "rationale": "docs/reference/functions.md:67 - toUpper uppercases"
+  },
+  {
+   "id": "ascii-tolower",
+   "input": "HELLO",
+   "statement": "RETURN toLower($s) AS r",
+   "expected": {
+    "value": "hello"
+   },
+   "rationale": "docs/reference/functions.md:68 - toLower lowercases"
+  },
+  {
+   "id": "ascii-trim",
+   "input": "  hi  ",
+   "statement": "RETURN trim($s) AS r",
+   "expected": {
+    "value": "hi"
+   },
+   "rationale": "docs/reference/functions.md:69 - trim removes surrounding whitespace"
+  },
+  {
+   "id": "ascii-replace",
+   "input": "hello",
+   "statement": "RETURN replace($s, 'l', 'L') AS r",
+   "expected": {
+    "value": "heLLo"
+   },
+   "rationale": "docs/reference/functions.md:72 - replace replaces all occurrences"
+  },
+  {
+   "id": "ascii-split",
+   "input": "a,b,c",
+   "statement": "RETURN split($s, ',') AS r",
+   "expected": {
+    "value": [
+     "a",
+     "b",
+     "c"
+    ]
+   },
+   "rationale": "docs/reference/functions.md:73 - split splits into a list"
+  },
+  {
+   "id": "ascii-substring",
+   "input": "hello",
+   "statement": "RETURN substring($s, 1, 3) AS r",
+   "expected": {
+    "value": "ell"
+   },
+   "rationale": "docs/reference/functions.md:74 - substring(s, start, len)"
+  },
+  {
+   "id": "ascii-left",
+   "input": "hello",
+   "statement": "RETURN left($s, 3) AS r",
+   "expected": {
+    "value": "hel"
+   },
+   "rationale": "docs/reference/functions.md:75 - left returns the first n characters"
+  },
+  {
+   "id": "ascii-right",
+   "input": "hello",
+   "statement": "RETURN right($s, 3) AS r",
+   "expected": {
+    "value": "llo"
+   },
+   "rationale": "docs/reference/functions.md:76 - right returns the last n characters"
+  },
+  {
+   "id": "ascii-reverse",
+   "input": "hello",
+   "statement": "RETURN reverse($s) AS r",
+   "expected": {
+    "value": "olleh"
+   },
+   "rationale": "docs/reference/functions.md:78 - reverse reverses a string"
+  },
+  {
+   "id": "emoji-literal-size",
+   "input": "\ud83d\ude00",
+   "statement": "RETURN size('\\uD83D\\uDE00') AS r",
+   "expected": {
+    "value": 1
+   },
+   "rationale": "docs/reference/cypher-syntax.md:679-684 - a high surrogate escape followed by a low one is one character"
+  },
+  {
+   "id": "emoji-literal-value",
+   "input": "\ud83d\ude00",
+   "statement": "RETURN '\\uD83D\\uDE00' AS r",
+   "expected": {
+    "value": "\ud83d\ude00"
+   },
+   "rationale": "docs/reference/cypher-syntax.md:679-684 - the adjacent pair is the single supplementary code point"
+  },
+  {
+   "id": "lone-high-literal-size",
+   "input": "\ufffd",
+   "statement": "RETURN size('\\uD83D') AS r",
+   "expected": {
+    "value": 1
+   },
+   "rationale": "docs/reference/cypher-syntax.md:679-684 - a surrogate escape with no partner is one character, so size('\\uD83D') is 1"
+  },
+  {
+   "id": "lone-high-literal-value",
+   "input": "\ufffd",
+   "statement": "RETURN '\\uD83D' AS r",
+   "expected": {
+    "value": "\ufffd"
+   },
+   "rationale": "docs/reference/cypher-syntax.md:679-684 - a surrogate escape with no partner is one U+FFFD replacement character"
+  },
+  {
+   "id": "lone-low-literal-size",
+   "input": "\ufffd",
+   "statement": "RETURN size('\\uDE00') AS r",
+   "expected": {
+    "value": 1
+   },
+   "rationale": "docs/adr/0865-lone-surrogate-escape-in-string-literals.md:29-30 - size('\\uDE00') is 1, measured on the reference server"
+  },
+  {
+   "id": "lone-high-equals-lone-low",
+   "input": "\ufffd",
+   "statement": "RETURN '\\uD83D' = '\\uDE00' AS r",
+   "expected": {
+    "value": true
+   },
+   "rationale": "docs/adr/0865-lone-surrogate-escape-in-string-literals.md:31-32 - both lone surrogates read as the same substitute character"
+  },
+  {
+   "id": "reversed-pair-size",
+   "input": "\ufffd\ufffd",
+   "statement": "RETURN size('\\uDE00\\uD83D') AS r",
+   "expected": {
+    "value": 2
+   },
+   "rationale": "docs/adr/0865-lone-surrogate-escape-in-string-literals.md:33-35 - only an adjacent high-then-low pair is one code point; the reversed order is two substitutes"
+  },
+  {
+   "id": "two-lone-surrogates-differ-from-a-pair",
+   "input": "\ufffd\ufffd",
+   "statement": "RETURN '\\uD83D' + '\\uDE00' = '\\uD83D\\uDE00' AS r",
+   "expected": {
+    "value": false
+   },
+   "rationale": "docs/adr/0865-lone-surrogate-escape-in-string-literals.md:33-35 - concatenated lone surrogates are two substitute characters, not the pair's one code point"
+  },
+  {
+   "id": "emoji-param-size",
+   "input": "\ud83d\ude00",
+   "statement": "RETURN size($s) AS r",
+   "expected": {
+    "value": 1
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN size($s) AS r on input \"\\ud83d\\ude00\" returned 1",
+   "same_as": "emoji-literal-size"
+  },
+  {
+   "id": "label-nfc-vs-nfd-differ",
+   "input": "e\u0301",
+   "setup": [
+    "CREATE (:`\u00e9`)"
+   ],
+   "statement": "MATCH (n:`<<input>>`) RETURN count(n) AS r",
+   "expected": {
+    "value": 0
+   },
+   "rationale": "docs/reference/cypher-syntax.md:25-27 - a label written decomposed does not match the composed label: no normalization"
+  },
+  {
+   "id": "label-nfc-same-code-points-match",
+   "input": "\u00e9",
+   "setup": [
+    "CREATE (:`\u00e9`)"
+   ],
+   "statement": "MATCH (n:`<<input>>`) RETURN count(n) AS r",
+   "expected": {
+    "value": 1
+   },
+   "rationale": "docs/reference/cypher-syntax.md:25-27 - the identical code points match (positive control)"
+  },
+  {
+   "id": "label-case-differs",
+   "input": "abc",
+   "setup": [
+    "CREATE (:`Abc`)"
+   ],
+   "statement": "MATCH (n:`<<input>>`) RETURN count(n) AS r",
+   "expected": {
+    "value": 0
+   },
+   "rationale": "docs/reference/cypher-syntax.md:25-27 - no case folding: abc is not Abc"
+  },
+  {
+   "id": "label-kelvin-sign-is-not-k",
+   "input": "\u212a",
+   "setup": [
+    "CREATE (:`k`)"
+   ],
+   "statement": "MATCH (n:`<<input>>`) RETURN count(n) AS r",
+   "expected": {
+    "value": 0
+   },
+   "rationale": "docs/reference/cypher-syntax.md:25-27 - no case folding or compatibility mapping: U+212A is not k"
+  },
+  {
+   "id": "property-key-nfc-vs-nfd-differ",
+   "input": "e\u0301",
+   "setup": [
+    "CREATE (:P {`\u00e9`: 1})"
+   ],
+   "statement": "MATCH (n:P) RETURN n.`<<input>>` AS r",
+   "expected": {
+    "value": null
+   },
+   "rationale": "docs/reference/cypher-syntax.md:25-27 - a property key written decomposed does not read the composed key: no normalization"
+  },
+  {
+   "id": "rel-type-nfc-vs-nfd-differ",
+   "input": "e\u0301",
+   "setup": [
+    "CREATE ()-[:`\u00e9`]->()"
+   ],
+   "statement": "MATCH ()-[r:`<<input>>`]->() RETURN count(r) AS r",
+   "expected": {
+    "value": 0
+   },
+   "rationale": "docs/reference/cypher-syntax.md:25-27 - a relationship type written decomposed does not match the composed type"
+  },
+  {
+   "id": "long-s-keyword-lookalike-is-an-identifier",
+   "input": "\u017fKIP",
+   "statement": "RETURN 1 AS <<input>>",
+   "expected": {
+    "value": 1
+   },
+   "rationale": "docs/reference/cypher-syntax.md:25-27 - U+017F + KIP is an ordinary identifier, not the SKIP keyword"
+  },
+  {
+   "id": "backtick-label-round-trips",
+   "input": "caf\u00e9 \ud83d\ude00",
+   "statement": "CREATE (n:`<<input>>`) RETURN labels(n) AS r",
+   "expected": {
+    "value": [
+     "caf\u00e9 \ud83d\ude00"
+    ]
+   },
+   "rationale": "docs/adr/0865-lone-surrogate-escape-in-string-literals.md:49-50 - backtick names keep their text verbatim"
+  },
+  {
+   "id": "backtick-rel-type-round-trips",
+   "input": "r\u00e9l \ud83d\ude00",
+   "statement": "CREATE ()-[r:`<<input>>`]->() RETURN type(r) AS r",
+   "expected": {
+    "value": "r\u00e9l \ud83d\ude00"
+   },
+   "rationale": "docs/adr/0865-lone-surrogate-escape-in-string-literals.md:49 - a backtick name keeps its text verbatim"
+  },
+  {
+   "id": "backtick-property-key-round-trips",
+   "input": "k\u00e9y \ud83d\ude00",
+   "statement": "CREATE (n {`<<input>>`: 1}) RETURN keys(n) AS r",
+   "expected": {
+    "value": [
+     "k\u00e9y \ud83d\ude00"
+    ]
+   },
+   "rationale": "docs/adr/0865-lone-surrogate-escape-in-string-literals.md:49 - a backtick name keeps its text verbatim"
+  },
+  {
+   "id": "backtick-label-with-backtick-round-trips",
+   "input": "a``b",
+   "statement": "CREATE (n:`<<input>>`) RETURN labels(n) AS r",
+   "expected": {
+    "value": [
+     "a`b"
+    ]
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - CREATE (n:`a``b`) RETURN labels(n) AS r on input \"a``b\" answers [\"a`b\"]: a doubled backtick inside a backtick name is one backtick"
+  },
+  {
+   "id": "label-empty-is-42i11",
+   "input": "",
+   "statement": "CREATE (:`<<input>>`)",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.SyntaxError",
+     "message_contains": "42I11"
+    }
+   },
+   "rationale": "docs/api/http/spec.md:881 - an empty label is a syntax error, GQLSTATUS 42I11 (also docs/api/bolt/spec.md:578, docs/api/rust/spec.md:1164)"
+  },
+  {
+   "id": "label-nul-is-42i11",
+   "input": "a\u0000b",
+   "statement": "CREATE (:`<<input>>`)",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.SyntaxError",
+     "message_contains": "42I11"
+    }
+   },
+   "rationale": "docs/api/http/spec.md:881 - an null-byte-bearing label is a syntax error, GQLSTATUS 42I11 (also docs/api/bolt/spec.md:578, docs/api/rust/spec.md:1164)"
+  },
+  {
+   "id": "rel-type-empty-is-42i11",
+   "input": "",
+   "statement": "CREATE ()-[:`<<input>>`]->()",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.SyntaxError",
+     "message_contains": "42I11"
+    }
+   },
+   "rationale": "docs/api/http/spec.md:881 - an empty rel type is a syntax error, GQLSTATUS 42I11 (also docs/api/bolt/spec.md:578, docs/api/rust/spec.md:1164)"
+  },
+  {
+   "id": "rel-type-nul-is-42i11",
+   "input": "a\u0000b",
+   "statement": "CREATE ()-[:`<<input>>`]->()",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.SyntaxError",
+     "message_contains": "42I11"
+    }
+   },
+   "rationale": "docs/api/http/spec.md:881 - an null-byte-bearing rel type is a syntax error, GQLSTATUS 42I11 (also docs/api/bolt/spec.md:578, docs/api/rust/spec.md:1164)"
+  },
+  {
+   "id": "property-key-empty-is-42i11",
+   "input": "",
+   "statement": "CREATE ({`<<input>>`: 1})",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.SyntaxError",
+     "message_contains": "42I11"
+    }
+   },
+   "rationale": "docs/api/http/spec.md:881 - an empty property key is a syntax error, GQLSTATUS 42I11 (also docs/api/bolt/spec.md:578, docs/api/rust/spec.md:1164)"
+  },
+  {
+   "id": "property-key-nul-is-42i11",
+   "input": "a\u0000b",
+   "statement": "CREATE ({`<<input>>`: 1})",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.SyntaxError",
+     "message_contains": "42I11"
+    }
+   },
+   "rationale": "docs/api/http/spec.md:881 - an null-byte-bearing property key is a syntax error, GQLSTATUS 42I11 (also docs/api/bolt/spec.md:578, docs/api/rust/spec.md:1164)"
+  },
+  {
+   "id": "dynamic-property-key-empty-is-refused",
+   "input": "",
+   "statement": "CREATE (n) SET n[$s] = 1 RETURN n",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.SyntaxError",
+     "message_contains": "cannot be empty or contain any null-bytes"
+    }
+   },
+   "rationale": "docs/adr/1027-a-token-name-is-never-empty-or-null-byte-bearing.md:40-42 - the dynamic position SET n[$k] refuses an empty name with the invalid-name description the ADR quotes",
+   "deviation": "Neo4j 2026.09.0 CYPHER 25 answers Neo.ClientError.Schema.TokenNameError"
+  },
+  {
+   "id": "dynamic-label-nul-is-refused",
+   "input": "a\u0000b",
+   "statement": "CREATE (n) SET n:$($s) RETURN n",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.SyntaxError",
+     "message_contains": "invalid name. A label name cannot be empty or contain any null-bytes"
+    }
+   },
+   "rationale": "docs/adr/1027-a-token-name-is-never-empty-or-null-byte-bearing.md:40-42 - the dynamic position SET n:$($l) refuses a null-byte name with the invalid-name description the ADR quotes",
+   "deviation": "Neo4j 2026.09.0 CYPHER 25 answers Neo.ClientError.Schema.TokenNameError"
+  },
+  {
+   "id": "backtick-label-unicode-escape",
+   "input": "",
+   "statement": "CREATE (n:`\\u00e9`) RETURN labels(n) AS l",
+   "expected": {
+    "value": [
+     "\\u00e9"
+    ]
+   },
+   "rationale": "docs/adr/0865-lone-surrogate-escape-in-string-literals.md:49 - backtick names keep their text verbatim, so a backslash-u escape inside one stays six characters",
+   "deviation": "Neo4j 2026.09.0 CYPHER 25 answers [\"\u00e9\"] (it decodes the escape inside a backtick name)"
+  },
+  {
+   "id": "map-literal-empty-key-accepted",
+   "input": "",
+   "statement": "RETURN {`<<input>>`: 1} AS r",
+   "expected": {
+    "value": {
+     "": 1
+    }
+   },
+   "rationale": "docs/adr/1027-a-token-name-is-never-empty-or-null-byte-bearing.md:36-38 - a map literal key makes no token and stays accepted"
+  },
+  {
+   "id": "map-literal-nul-key-accepted",
+   "input": "a\u0000b",
+   "statement": "RETURN {`<<input>>`: 1} AS r",
+   "expected": {
+    "value": {
+     "a\u0000b": 1
+    }
+   },
+   "rationale": "docs/adr/1027-a-token-name-is-never-empty-or-null-byte-bearing.md:36-38 - a map literal key makes no token and stays accepted"
+  },
+  {
+   "id": "alias-empty-accepted",
+   "input": "",
+   "statement": "RETURN 1 AS `<<input>>`",
+   "expected": {
+    "value": 1
+   },
+   "rationale": "docs/adr/1027-a-token-name-is-never-empty-or-null-byte-bearing.md:36-38 - an alias makes no token and stays accepted"
+  },
+  {
+   "id": "dynamic-read-empty-key-accepted",
+   "input": "",
+   "statement": "CREATE (n:N) RETURN n[$s] AS r",
+   "expected": {
+    "value": null
+   },
+   "rationale": "docs/adr/1027-a-token-name-is-never-empty-or-null-byte-bearing.md:36-38 - a dynamic property read n[$k] stays accepted"
+  },
+  {
+   "id": "keys-of-map-with-empty-key",
+   "input": "",
+   "statement": "RETURN keys({`<<input>>`: 1}) AS r",
+   "expected": {
+    "value": [
+     ""
+    ]
+   },
+   "rationale": "docs/adr/1027-a-token-name-is-never-empty-or-null-byte-bearing.md:36-38 - keys() over a map stays accepted"
+  },
+  {
+   "id": "normalize-nfc",
+   "input": "e\u0301",
+   "statement": "RETURN normalize($s, NFC) AS r",
+   "expected": {
+    "value": "\u00e9"
+   },
+   "rationale": "docs/reference/functions.md:472 - normalize(str, NFC) is Unicode normalization form NFC"
+  },
+  {
+   "id": "normalize-nfd",
+   "input": "\u00e9",
+   "statement": "RETURN normalize($s, NFD) AS r",
+   "expected": {
+    "value": "e\u0301"
+   },
+   "rationale": "docs/reference/functions.md:472 - normalize(str, NFD) is Unicode normalization form NFD"
+  },
+  {
+   "id": "normalize-nfkc",
+   "input": "\ufb01",
+   "statement": "RETURN normalize($s, NFKC) AS r",
+   "expected": {
+    "value": "fi"
+   },
+   "rationale": "docs/reference/functions.md:472 - normalize(str, NFKC) is Unicode normalization form NFKC"
+  },
+  {
+   "id": "normalize-nfkd",
+   "input": "\u2460",
+   "statement": "RETURN normalize($s, NFKD) AS r",
+   "expected": {
+    "value": "1"
+   },
+   "rationale": "docs/reference/functions.md:472 - normalize(str, NFKD) is Unicode normalization form NFKD"
+  },
+  {
+   "id": "toupper-sharp-s",
+   "input": "\u00df",
+   "statement": "RETURN toUpper($s) AS r",
+   "expected": {
+    "value": "SS"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN toUpper($s) AS r on input \"\\u00df\" returned \"SS\""
+  },
+  {
+   "id": "toupper-sharp-s-literal",
+   "input": "\u00df",
+   "statement": "RETURN toUpper('\\u00DF') AS r",
+   "expected": {
+    "value": "SS"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form toupper-sharp-s: identical answers for literal and parameter (\"SS\")",
+   "same_as": "toupper-sharp-s"
+  },
+  {
+   "id": "toupper-ligature-fi",
+   "input": "\ufb01",
+   "statement": "RETURN toUpper($s) AS r",
+   "expected": {
+    "value": "FI"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN toUpper($s) AS r on input \"\\ufb01\" returned \"FI\""
+  },
+  {
+   "id": "toupper-ligature-fi-literal",
+   "input": "\ufb01",
+   "statement": "RETURN toUpper('\\uFB01') AS r",
+   "expected": {
+    "value": "FI"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form toupper-ligature-fi: identical answers for literal and parameter (\"FI\")",
+   "same_as": "toupper-ligature-fi"
+  },
+  {
+   "id": "toupper-dotless-i",
+   "input": "\u0131",
+   "statement": "RETURN toUpper($s) AS r",
+   "expected": {
+    "value": "I"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN toUpper($s) AS r on input \"\\u0131\" returned \"I\""
+  },
+  {
+   "id": "toupper-dotless-i-literal",
+   "input": "\u0131",
+   "statement": "RETURN toUpper('\\u0131') AS r",
+   "expected": {
+    "value": "I"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form toupper-dotless-i: identical answers for literal and parameter (\"I\")",
+   "same_as": "toupper-dotless-i"
+  },
+  {
+   "id": "toupper-titlecase-dz",
+   "input": "\u01c5",
+   "statement": "RETURN toUpper($s) AS r",
+   "expected": {
+    "value": "\u01c4"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN toUpper($s) AS r on input \"\\u01c5\" returned \"\\u01c4\""
+  },
+  {
+   "id": "toupper-titlecase-dz-literal",
+   "input": "\u01c5",
+   "statement": "RETURN toUpper('\\u01C5') AS r",
+   "expected": {
+    "value": "\u01c4"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form toupper-titlecase-dz: identical answers for literal and parameter (\"\\u01c4\")",
+   "same_as": "toupper-titlecase-dz"
+  },
+  {
+   "id": "tolower-dotted-capital-i",
+   "input": "\u0130",
+   "statement": "RETURN toLower($s) AS r",
+   "expected": {
+    "value": "i\u0307"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN toLower($s) AS r on input \"\\u0130\" returned \"i\\u0307\""
+  },
+  {
+   "id": "tolower-dotted-capital-i-literal",
+   "input": "\u0130",
+   "statement": "RETURN toLower('\\u0130') AS r",
+   "expected": {
+    "value": "i\u0307"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form tolower-dotted-capital-i: identical answers for literal and parameter (\"i\\u0307\")",
+   "same_as": "tolower-dotted-capital-i"
+  },
+  {
+   "id": "tolower-final-sigma",
+   "input": "\u0391\u03a3",
+   "statement": "RETURN toLower($s) AS r",
+   "expected": {
+    "value": "\u03b1\u03c2"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN toLower($s) AS r on input \"\\u0391\\u03a3\" returned \"\\u03b1\\u03c2\""
+  },
+  {
+   "id": "tolower-final-sigma-literal",
+   "input": "\u0391\u03a3",
+   "statement": "RETURN toLower('\\u0391\\u03A3') AS r",
+   "expected": {
+    "value": "\u03b1\u03c2"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form tolower-final-sigma: identical answers for literal and parameter (\"\\u03b1\\u03c2\")",
+   "same_as": "tolower-final-sigma"
+  },
+  {
+   "id": "tolower-kelvin-sign",
+   "input": "\u212a",
+   "statement": "RETURN toLower($s) AS r",
+   "expected": {
+    "value": "k"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN toLower($s) AS r on input \"\\u212a\" returned \"k\""
+  },
+  {
+   "id": "tolower-kelvin-sign-literal",
+   "input": "\u212a",
+   "statement": "RETURN toLower('\\u212A') AS r",
+   "expected": {
+    "value": "k"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form tolower-kelvin-sign: identical answers for literal and parameter (\"k\")",
+   "same_as": "tolower-kelvin-sign"
+  },
+  {
+   "id": "toupper-greek-iota-subscript",
+   "input": "\u1f80",
+   "statement": "RETURN toUpper($s) AS r",
+   "expected": {
+    "value": "\u1f08\u0399"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN toUpper($s) AS r on input \"\\u1f80\" returned \"\\u1f08\\u0399\""
+  },
+  {
+   "id": "toupper-greek-iota-subscript-literal",
+   "input": "\u1f80",
+   "statement": "RETURN toUpper('\\u1F80') AS r",
+   "expected": {
+    "value": "\u1f08\u0399"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form toupper-greek-iota-subscript: identical answers for literal and parameter (\"\\u1f08\\u0399\")",
+   "same_as": "toupper-greek-iota-subscript"
+  },
+  {
+   "id": "size-nfd-pair",
+   "input": "e\u0301",
+   "statement": "RETURN size($s) AS r",
+   "expected": {
+    "value": 2
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN size($s) AS r on input \"e\\u0301\" returned 2"
+  },
+  {
+   "id": "size-nfd-pair-literal",
+   "input": "e\u0301",
+   "statement": "RETURN size('e\\u0301') AS r",
+   "expected": {
+    "value": 2
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form size-nfd-pair: identical answers for literal and parameter (2)",
+   "same_as": "size-nfd-pair"
+  },
+  {
+   "id": "size-zwj-family",
+   "input": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67",
+   "statement": "RETURN size($s) AS r",
+   "expected": {
+    "value": 5
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN size($s) AS r on input \"\\ud83d\\udc68\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67\" returned 5"
+  },
+  {
+   "id": "size-zwj-family-literal",
+   "input": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67",
+   "statement": "RETURN size('\\uD83D\\uDC68\\u200D\\uD83D\\uDC69\\u200D\\uD83D\\uDC67') AS r",
+   "expected": {
+    "value": 5
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form size-zwj-family: identical answers for literal and parameter (5)",
+   "same_as": "size-zwj-family"
+  },
+  {
+   "id": "size-flag-pair",
+   "input": "\ud83c\udde9\ud83c\uddea",
+   "statement": "RETURN size($s) AS r",
+   "expected": {
+    "value": 2
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN size($s) AS r on input \"\\ud83c\\udde9\\ud83c\\uddea\" returned 2"
+  },
+  {
+   "id": "size-flag-pair-literal",
+   "input": "\ud83c\udde9\ud83c\uddea",
+   "statement": "RETURN size('\\uD83C\\uDDE9\\uD83C\\uDDEA') AS r",
+   "expected": {
+    "value": 2
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form size-flag-pair: identical answers for literal and parameter (2)",
+   "same_as": "size-flag-pair"
+  },
+  {
+   "id": "size-with-nul",
+   "input": "a\u0000b",
+   "statement": "RETURN size($s) AS r",
+   "expected": {
+    "value": 3
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN size($s) AS r on input \"a\\u0000b\" returned 3"
+  },
+  {
+   "id": "size-with-nul-literal",
+   "input": "a\u0000b",
+   "statement": "RETURN size('a\\u0000b') AS r",
+   "expected": {
+    "value": 3
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form size-with-nul: identical answers for literal and parameter (3)",
+   "same_as": "size-with-nul"
+  },
+  {
+   "id": "char-length-astral",
+   "input": "a\ud83d\ude00b",
+   "statement": "RETURN char_length($s) AS r",
+   "expected": {
+    "value": 3
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN char_length($s) AS r on input \"a\\ud83d\\ude00b\" returned 3"
+  },
+  {
+   "id": "char-length-astral-literal",
+   "input": "a\ud83d\ude00b",
+   "statement": "RETURN char_length('a\\uD83D\\uDE00b') AS r",
+   "expected": {
+    "value": 3
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form char-length-astral: identical answers for literal and parameter (3)",
+   "same_as": "char-length-astral"
+  },
+  {
+   "id": "reverse-combining",
+   "input": "e\u0301x",
+   "statement": "RETURN reverse($s) AS r",
+   "expected": {
+    "value": "x\u0301e"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN reverse($s) AS r on input \"e\\u0301x\" returned \"x\\u0301e\""
+  },
+  {
+   "id": "reverse-combining-literal",
+   "input": "e\u0301x",
+   "statement": "RETURN reverse('e\\u0301x') AS r",
+   "expected": {
+    "value": "x\u0301e"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form reverse-combining: identical answers for literal and parameter (\"x\\u0301e\")",
+   "same_as": "reverse-combining"
+  },
+  {
+   "id": "reverse-astral",
+   "input": "a\ud83d\ude00b",
+   "statement": "RETURN reverse($s) AS r",
+   "expected": {
+    "value": "b\ud83d\ude00a"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN reverse($s) AS r on input \"a\\ud83d\\ude00b\" returned \"b\\ud83d\\ude00a\""
+  },
+  {
+   "id": "reverse-astral-literal",
+   "input": "a\ud83d\ude00b",
+   "statement": "RETURN reverse('a\\uD83D\\uDE00b') AS r",
+   "expected": {
+    "value": "b\ud83d\ude00a"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form reverse-astral: identical answers for literal and parameter (\"b\\ud83d\\ude00a\")",
+   "same_as": "reverse-astral"
+  },
+  {
+   "id": "reverse-zwj",
+   "input": "\ud83d\udc68\u200d\ud83d\udc69",
+   "statement": "RETURN reverse($s) AS r",
+   "expected": {
+    "value": "\ud83d\udc69\u200d\ud83d\udc68"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN reverse($s) AS r on input \"\\ud83d\\udc68\\u200d\\ud83d\\udc69\" returned \"\\ud83d\\udc69\\u200d\\ud83d\\udc68\""
+  },
+  {
+   "id": "reverse-zwj-literal",
+   "input": "\ud83d\udc68\u200d\ud83d\udc69",
+   "statement": "RETURN reverse('\\uD83D\\uDC68\\u200D\\uD83D\\uDC69') AS r",
+   "expected": {
+    "value": "\ud83d\udc69\u200d\ud83d\udc68"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form reverse-zwj: identical answers for literal and parameter (\"\\ud83d\\udc69\\u200d\\ud83d\\udc68\")",
+   "same_as": "reverse-zwj"
+  },
+  {
+   "id": "substring-astral",
+   "input": "a\ud83d\ude00b",
+   "statement": "RETURN substring($s, 1, 1) AS r",
+   "expected": {
+    "value": "\ud83d\ude00"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN substring($s, 1, 1) AS r on input \"a\\ud83d\\ude00b\" returned \"\\ud83d\\ude00\""
+  },
+  {
+   "id": "substring-astral-literal",
+   "input": "a\ud83d\ude00b",
+   "statement": "RETURN substring('a\\uD83D\\uDE00b', 1, 1) AS r",
+   "expected": {
+    "value": "\ud83d\ude00"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form substring-astral: identical answers for literal and parameter (\"\\ud83d\\ude00\")",
+   "same_as": "substring-astral"
+  },
+  {
+   "id": "substring-combining",
+   "input": "e\u0301x",
+   "statement": "RETURN substring($s, 1, 1) AS r",
+   "expected": {
+    "value": "\u0301"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN substring($s, 1, 1) AS r on input \"e\\u0301x\" returned \"\\u0301\""
+  },
+  {
+   "id": "substring-combining-literal",
+   "input": "e\u0301x",
+   "statement": "RETURN substring('e\\u0301x', 1, 1) AS r",
+   "expected": {
+    "value": "\u0301"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form substring-combining: identical answers for literal and parameter (\"\\u0301\")",
+   "same_as": "substring-combining"
+  },
+  {
+   "id": "left-astral",
+   "input": "a\ud83d\ude00b",
+   "statement": "RETURN left($s, 2) AS r",
+   "expected": {
+    "value": "a\ud83d\ude00"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN left($s, 2) AS r on input \"a\\ud83d\\ude00b\" returned \"a\\ud83d\\ude00\""
+  },
+  {
+   "id": "left-astral-literal",
+   "input": "a\ud83d\ude00b",
+   "statement": "RETURN left('a\\uD83D\\uDE00b', 2) AS r",
+   "expected": {
+    "value": "a\ud83d\ude00"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form left-astral: identical answers for literal and parameter (\"a\\ud83d\\ude00\")",
+   "same_as": "left-astral"
+  },
+  {
+   "id": "right-astral",
+   "input": "a\ud83d\ude00b",
+   "statement": "RETURN right($s, 2) AS r",
+   "expected": {
+    "value": "\ud83d\ude00b"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN right($s, 2) AS r on input \"a\\ud83d\\ude00b\" returned \"\\ud83d\\ude00b\""
+  },
+  {
+   "id": "right-astral-literal",
+   "input": "a\ud83d\ude00b",
+   "statement": "RETURN right('a\\uD83D\\uDE00b', 2) AS r",
+   "expected": {
+    "value": "\ud83d\ude00b"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form right-astral: identical answers for literal and parameter (\"\\ud83d\\ude00b\")",
+   "same_as": "right-astral"
+  },
+  {
+   "id": "left-combining",
+   "input": "e\u0301x",
+   "statement": "RETURN left($s, 1) AS r",
+   "expected": {
+    "value": "e"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN left($s, 1) AS r on input \"e\\u0301x\" returned \"e\""
+  },
+  {
+   "id": "left-combining-literal",
+   "input": "e\u0301x",
+   "statement": "RETURN left('e\\u0301x', 1) AS r",
+   "expected": {
+    "value": "e"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form left-combining: identical answers for literal and parameter (\"e\")",
+   "same_as": "left-combining"
+  },
+  {
+   "id": "trim-nbsp",
+   "input": "\u00a0x\u00a0",
+   "statement": "RETURN trim($s) AS r",
+   "expected": {
+    "value": "\u00a0x\u00a0"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim($s) AS r on input \"\\u00a0x\\u00a0\" returned \"\\u00a0x\\u00a0\""
+  },
+  {
+   "id": "trim-nbsp-literal",
+   "input": "\u00a0x\u00a0",
+   "statement": "RETURN trim('\\u00A0x\\u00A0') AS r",
+   "expected": {
+    "value": "\u00a0x\u00a0"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form trim-nbsp: identical answers for literal and parameter (\"\\u00a0x\\u00a0\")",
+   "same_as": "trim-nbsp"
+  },
+  {
+   "id": "trim-em-space",
+   "input": "\u2003x\u2003",
+   "statement": "RETURN trim($s) AS r",
+   "expected": {
+    "value": "x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim($s) AS r on input \"\\u2003x\\u2003\" returned \"x\""
+  },
+  {
+   "id": "trim-em-space-literal",
+   "input": "\u2003x\u2003",
+   "statement": "RETURN trim('\\u2003x\\u2003') AS r",
+   "expected": {
+    "value": "x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form trim-em-space: identical answers for literal and parameter (\"x\")",
+   "same_as": "trim-em-space"
+  },
+  {
+   "id": "trim-zero-width-space",
+   "input": "\u200bx\u200b",
+   "statement": "RETURN trim($s) AS r",
+   "expected": {
+    "value": "\u200bx\u200b"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim($s) AS r on input \"\\u200bx\\u200b\" returned \"\\u200bx\\u200b\""
+  },
+  {
+   "id": "trim-zero-width-space-literal",
+   "input": "\u200bx\u200b",
+   "statement": "RETURN trim('\\u200Bx\\u200B') AS r",
+   "expected": {
+    "value": "\u200bx\u200b"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form trim-zero-width-space: identical answers for literal and parameter (\"\\u200bx\\u200b\")",
+   "same_as": "trim-zero-width-space"
+  },
+  {
+   "id": "trim-bom",
+   "input": "\ufeffx\ufeff",
+   "statement": "RETURN trim($s) AS r",
+   "expected": {
+    "value": "\ufeffx\ufeff"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim($s) AS r on input \"\\ufeffx\\ufeff\" returned \"\\ufeffx\\ufeff\""
+  },
+  {
+   "id": "trim-bom-literal",
+   "input": "\ufeffx\ufeff",
+   "statement": "RETURN trim('\\uFEFFx\\uFEFF') AS r",
+   "expected": {
+    "value": "\ufeffx\ufeff"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form trim-bom: identical answers for literal and parameter (\"\\ufeffx\\ufeff\")",
+   "same_as": "trim-bom"
+  },
+  {
+   "id": "trim-next-line",
+   "input": "\u0085x\u0085",
+   "statement": "RETURN trim($s) AS r",
+   "expected": {
+    "value": "\u0085x\u0085"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim($s) AS r on input \"\\u0085x\\u0085\" returned \"\\u0085x\\u0085\""
+  },
+  {
+   "id": "trim-next-line-literal",
+   "input": "\u0085x\u0085",
+   "statement": "RETURN trim('\\u0085x\\u0085') AS r",
+   "expected": {
+    "value": "\u0085x\u0085"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form trim-next-line: identical answers for literal and parameter (\"\\u0085x\\u0085\")",
+   "same_as": "trim-next-line"
+  },
+  {
+   "id": "trim-ogham-space",
+   "input": "\u1680x\u1680",
+   "statement": "RETURN trim($s) AS r",
+   "expected": {
+    "value": "x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim($s) AS r on input \"\\u1680x\\u1680\" returned \"x\""
+  },
+  {
+   "id": "trim-ogham-space-literal",
+   "input": "\u1680x\u1680",
+   "statement": "RETURN trim('\\u1680x\\u1680') AS r",
+   "expected": {
+    "value": "x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form trim-ogham-space: identical answers for literal and parameter (\"x\")",
+   "same_as": "trim-ogham-space"
+  },
+  {
+   "id": "trim-line-separator",
+   "input": "\u2028x\u2028",
+   "statement": "RETURN trim($s) AS r",
+   "expected": {
+    "value": "x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim($s) AS r on input \"\\u2028x\\u2028\" returned \"x\""
+  },
+  {
+   "id": "trim-line-separator-literal",
+   "input": "\u2028x\u2028",
+   "statement": "RETURN trim('\\u2028x\\u2028') AS r",
+   "expected": {
+    "value": "x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form trim-line-separator: identical answers for literal and parameter (\"x\")",
+   "same_as": "trim-line-separator"
+  },
+  {
+   "id": "trim-ideographic-space",
+   "input": "\u3000x\u3000",
+   "statement": "RETURN trim($s) AS r",
+   "expected": {
+    "value": "x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim($s) AS r on input \"\\u3000x\\u3000\" returned \"x\""
+  },
+  {
+   "id": "trim-ideographic-space-literal",
+   "input": "\u3000x\u3000",
+   "statement": "RETURN trim('\\u3000x\\u3000') AS r",
+   "expected": {
+    "value": "x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form trim-ideographic-space: identical answers for literal and parameter (\"x\")",
+   "same_as": "trim-ideographic-space"
+  },
+  {
+   "id": "trim-ascii-controls",
+   "input": "\t\n\r\u000b\fx\t\n\r\u000b\f",
+   "statement": "RETURN trim($s) AS r",
+   "expected": {
+    "value": "x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim($s) AS r on input \"\\t\\n\\r\\u000b\\fx\\t\\n\\r\\u000b\\f\" returned \"x\""
+  },
+  {
+   "id": "trim-ascii-controls-literal",
+   "input": "\t\n\r\u000b\fx\t\n\r\u000b\f",
+   "statement": "RETURN trim('\\u0009\\u000A\\u000D\\u000B\\u000Cx\\u0009\\u000A\\u000D\\u000B\\u000C') AS r",
+   "expected": {
+    "value": "x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form trim-ascii-controls: identical answers for literal and parameter (\"x\")",
+   "same_as": "trim-ascii-controls"
+  },
+  {
+   "id": "trim-file-separators",
+   "input": "\u001c\u001d\u001e\u001fx\u001c\u001d\u001e\u001f",
+   "statement": "RETURN trim($s) AS r",
+   "expected": {
+    "value": "x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim($s) AS r on input \"\\u001c\\u001d\\u001e\\u001fx\\u001c\\u001d\\u001e\\u001f\" returned \"x\""
+  },
+  {
+   "id": "trim-file-separators-literal",
+   "input": "\u001c\u001d\u001e\u001fx\u001c\u001d\u001e\u001f",
+   "statement": "RETURN trim('\\u001C\\u001D\\u001E\\u001Fx\\u001C\\u001D\\u001E\\u001F') AS r",
+   "expected": {
+    "value": "x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form trim-file-separators: identical answers for literal and parameter (\"x\")",
+   "same_as": "trim-file-separators"
+  },
+  {
+   "id": "ltrim-nbsp",
+   "input": "\u00a0x\u00a0",
+   "statement": "RETURN ltrim($s) AS r",
+   "expected": {
+    "value": "\u00a0x\u00a0"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN ltrim($s) AS r on input \"\\u00a0x\\u00a0\" returned \"\\u00a0x\\u00a0\""
+  },
+  {
+   "id": "ltrim-nbsp-literal",
+   "input": "\u00a0x\u00a0",
+   "statement": "RETURN ltrim('\\u00A0x\\u00A0') AS r",
+   "expected": {
+    "value": "\u00a0x\u00a0"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form ltrim-nbsp: identical answers for literal and parameter (\"\\u00a0x\\u00a0\")",
+   "same_as": "ltrim-nbsp"
+  },
+  {
+   "id": "rtrim-nbsp",
+   "input": "\u00a0x\u00a0",
+   "statement": "RETURN rtrim($s) AS r",
+   "expected": {
+    "value": "\u00a0x\u00a0"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN rtrim($s) AS r on input \"\\u00a0x\\u00a0\" returned \"\\u00a0x\\u00a0\""
+  },
+  {
+   "id": "rtrim-nbsp-literal",
+   "input": "\u00a0x\u00a0",
+   "statement": "RETURN rtrim('\\u00A0x\\u00A0') AS r",
+   "expected": {
+    "value": "\u00a0x\u00a0"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form rtrim-nbsp: identical answers for literal and parameter (\"\\u00a0x\\u00a0\")",
+   "same_as": "rtrim-nbsp"
+  },
+  {
+   "id": "split-empty-delimiter",
+   "input": "abc",
+   "statement": "RETURN split($s, '') AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on split() with an empty delimiter; Neo4j 2026.09.0 CYPHER 25 returned [\"a\",\"b\",\"c\"] (not promoted: Neo4j splits an empty separator in UTF-16 units, inconsistent with its own size())"
+  },
+  {
+   "id": "split-empty-input",
+   "input": "",
+   "statement": "RETURN split($s, ',') AS r",
+   "expected": {
+    "value": [
+     ""
+    ]
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN split($s, ',') AS r on input \"\" returned [\"\"]"
+  },
+  {
+   "id": "split-empty-input-literal",
+   "input": "",
+   "statement": "RETURN split('', ',') AS r",
+   "expected": {
+    "value": [
+     ""
+    ]
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form split-empty-input: identical answers for literal and parameter ([\"\"])",
+   "same_as": "split-empty-input"
+  },
+  {
+   "id": "split-no-match-delimiter",
+   "input": "abc",
+   "statement": "RETURN split($s, 'z') AS r",
+   "expected": {
+    "value": [
+     "abc"
+    ]
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN split($s, 'z') AS r on input \"abc\" returned [\"abc\"]"
+  },
+  {
+   "id": "split-no-match-delimiter-literal",
+   "input": "abc",
+   "statement": "RETURN split('abc', 'z') AS r",
+   "expected": {
+    "value": [
+     "abc"
+    ]
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form split-no-match-delimiter: identical answers for literal and parameter ([\"abc\"])",
+   "same_as": "split-no-match-delimiter"
+  },
+  {
+   "id": "replace-empty-search",
+   "input": "abc",
+   "statement": "RETURN replace($s, '', 'X') AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on replace() with an empty search string; Neo4j 2026.09.0 CYPHER 25 returned \"XaXbXcX\" (not promoted: Neo4j replaces an empty search in UTF-16 units, inconsistent with its own size())"
+  },
+  {
+   "id": "replace-empty-input",
+   "input": "",
+   "statement": "RETURN replace($s, '', 'X') AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on replace() over the empty string with an empty search string; Neo4j 2026.09.0 CYPHER 25 returned \"X\" (not promoted: Neo4j replaces an empty search in UTF-16 units, inconsistent with its own size())"
+  },
+  {
+   "id": "substring-start-past-end",
+   "input": "abc",
+   "statement": "RETURN substring($s, 5) AS r",
+   "expected": {
+    "value": ""
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN substring($s, 5) AS r on input \"abc\" returned \"\""
+  },
+  {
+   "id": "substring-start-past-end-literal",
+   "input": "abc",
+   "statement": "RETURN substring('abc', 5) AS r",
+   "expected": {
+    "value": ""
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form substring-start-past-end: identical answers for literal and parameter (\"\")",
+   "same_as": "substring-start-past-end"
+  },
+  {
+   "id": "equals-nfc-vs-nfd",
+   "input": "e\u0301",
+   "statement": "RETURN $s = '\u00e9' AS r",
+   "expected": {
+    "value": false
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN $s = '\u00e9' AS r on input \"e\\u0301\" returned false"
+  },
+  {
+   "id": "starts-with-nfc-vs-nfd",
+   "input": "e\u0301",
+   "statement": "RETURN '\u00e9' STARTS WITH $s AS r",
+   "expected": {
+    "value": false
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN '\u00e9' STARTS WITH $s AS r on input \"e\\u0301\" returned false"
+  },
+  {
+   "id": "starts-with-base-letter-of-nfd",
+   "input": "e",
+   "statement": "RETURN 'e\u0301x' STARTS WITH $s AS r",
+   "expected": {
+    "value": true
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN 'e\u0301x' STARTS WITH $s AS r on input \"e\" returned true"
+  },
+  {
+   "id": "contains-nfc-vs-nfd",
+   "input": "\u00e9",
+   "statement": "RETURN 'xe\u0301y' CONTAINS $s AS r",
+   "expected": {
+    "value": false
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN 'xe\u0301y' CONTAINS $s AS r on input \"\\u00e9\" returned false"
+  },
+  {
+   "id": "ends-with-lone-base",
+   "input": "e",
+   "statement": "RETURN 'xe\u0301' ENDS WITH $s AS r",
+   "expected": {
+    "value": false
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN 'xe\u0301' ENDS WITH $s AS r on input \"e\" returned false"
+  },
+  {
+   "id": "less-than-astral-vs-ffff",
+   "input": "\ud83d\ude00",
+   "statement": "RETURN $s < '\uffff' AS r",
+   "expected": {
+    "value": false
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN $s < '\uffff' AS r on input \"\\ud83d\\ude00\" returned false"
+  },
+  {
+   "id": "less-than-case",
+   "input": "B",
+   "statement": "RETURN $s < 'a' AS r",
+   "expected": {
+    "value": true
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN $s < 'a' AS r on input \"B\" returned true"
+  },
+  {
+   "id": "distinct-nfc-nfd",
+   "input": "",
+   "statement": "UNWIND ['\u00e9', 'e\u0301'] AS x RETURN count(DISTINCT x) AS r",
+   "expected": {
+    "value": 2
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - UNWIND ['\u00e9', 'e\u0301'] AS x RETURN count(DISTINCT x) AS r on input \"\" returned 2"
+  },
+  {
+   "id": "group-by-nfc-nfd",
+   "input": "",
+   "statement": "UNWIND ['\u00e9', 'e\u0301', '\u00e9'] AS x RETURN x, count(*) AS c ORDER BY c",
+   "expected": {
+    "rows": [
+     [
+      "e\u0301",
+      1
+     ],
+     [
+      "\u00e9",
+      2
+     ]
+    ]
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - UNWIND ['\u00e9', 'e\u0301', '\u00e9'] AS x RETURN x, count(*) AS c ORDER BY c on input \"\" returned [[\"e\\u0301\",1],[\"\\u00e9\",2]]"
+  },
+  {
+   "id": "order-by-mixed-strings",
+   "input": "",
+   "statement": "UNWIND ['b', 'a', 'B', 'A', '\u00e4', 'z', 'Z', '\u00e9', 'e\u0301', '\ud83d\ude00', '\uffff', '', ' ', 'ab', 'a '] AS x RETURN x ORDER BY x",
+   "expected": {
+    "rows": [
+     [
+      ""
+     ],
+     [
+      " "
+     ],
+     [
+      "A"
+     ],
+     [
+      "B"
+     ],
+     [
+      "Z"
+     ],
+     [
+      "a"
+     ],
+     [
+      "a "
+     ],
+     [
+      "ab"
+     ],
+     [
+      "b"
+     ],
+     [
+      "e\u0301"
+     ],
+     [
+      "z"
+     ],
+     [
+      "\u00e4"
+     ],
+     [
+      "\u00e9"
+     ],
+     [
+      "\uffff"
+     ],
+     [
+      "\ud83d\ude00"
+     ]
+    ]
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - UNWIND ['b', 'a', 'B', 'A', '\u00e4', 'z', 'Z', '\u00e9', 'e\u0301', '\ud83d\ude00', '\uffff', '', ' ', 'ab', 'a '] A... on input \"\" returned [[\"\"],[\" \"],[\"A\"],[\"B\"],[\"Z\"],[\"a\"],[\"a \"],[\"ab\"],[\"b\"],[\"e\\u0301\"],[\"z\"],[\"\\u00e4\"],[\"\\u00e9\"],[\"\\uffff\"],[\"\\ud83d\\ude00\"]]"
+  },
+  {
+   "id": "order-by-desc-mixed-strings",
+   "input": "",
+   "statement": "UNWIND ['b', 'a', 'B', 'A', '\u00e4', '\ud83d\ude00', '\uffff'] AS x RETURN x ORDER BY x DESC",
+   "expected": {
+    "rows": [
+     [
+      "\ud83d\ude00"
+     ],
+     [
+      "\uffff"
+     ],
+     [
+      "\u00e4"
+     ],
+     [
+      "b"
+     ],
+     [
+      "a"
+     ],
+     [
+      "B"
+     ],
+     [
+      "A"
+     ]
+    ]
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - UNWIND ['b', 'a', 'B', 'A', '\u00e4', '\ud83d\ude00', '\uffff'] AS x RETURN x ORDER BY x DESC on input \"\" returned [[\"\\ud83d\\ude00\"],[\"\\uffff\"],[\"\\u00e4\"],[\"b\"],[\"a\"],[\"B\"],[\"A\"]]"
+  },
+  {
+   "id": "min-max-mixed-strings",
+   "input": "",
+   "statement": "UNWIND ['b', 'B', '\u00e4', '\ud83d\ude00', '\uffff'] AS x RETURN min(x) AS lo, max(x) AS hi",
+   "expected": {
+    "rows": [
+     [
+      "B",
+      "\ud83d\ude00"
+     ]
+    ]
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - UNWIND ['b', 'B', '\u00e4', '\ud83d\ude00', '\uffff'] AS x RETURN min(x) AS lo, max(x) AS hi on input \"\" returned [[\"B\",\"\\ud83d\\ude00\"]]"
+  },
+  {
+   "id": "normalize-default-form",
+   "input": "e\u0301",
+   "statement": "RETURN normalize($s) AS r",
+   "expected": {
+    "value": "\u00e9"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN normalize($s) AS r on input \"e\\u0301\" returned \"\\u00e9\""
+  },
+  {
+   "id": "normalize-default-form-literal",
+   "input": "e\u0301",
+   "statement": "RETURN normalize('e\\u0301') AS r",
+   "expected": {
+    "value": "\u00e9"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form normalize-default-form: identical answers for literal and parameter (\"\\u00e9\")",
+   "same_as": "normalize-default-form"
+  },
+  {
+   "id": "bom-in-value",
+   "input": "\ufeffabc",
+   "statement": "RETURN $s AS r",
+   "expected": {
+    "value": "\ufeffabc"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN $s AS r on input \"\\ufeffabc\" returned \"\\ufeffabc\""
+  },
+  {
+   "id": "bom-value-equals-plain",
+   "input": "\ufeffabc",
+   "statement": "RETURN $s = 'abc' AS r",
+   "expected": {
+    "value": false
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN $s = 'abc' AS r on input \"\\ufeffabc\" returned false"
+  },
+  {
+   "id": "bom-leading-statement",
+   "input": "",
+   "statement": "\ufeffRETURN 1 AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on a byte order mark at the start of the statement text; Neo4j 2026.09.0 CYPHER 25 answered an error (Neo.ClientError.Statement.SyntaxError: Invalid input '\ufeff': expected 'ALTER', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'START DATABASE', 'STOP DATABASE', 'DEALLOCATE', 'DELETE', 'DENY', 'DETACH', 'DROP', 'DRYRUN', 'FILTER', 'FINISH', 'FOR', 'FOREACH', 'GRANT', 'INSERT', 'LET', 'LIMIT', 'MATCH', 'MERGE', 'NODETACH', 'OFFSET', 'OPTIONAL', 'REALLOCATE', 'REMOVE', 'RENAME', 'RETURN', 'REVOKE', 'ENABLE SERVER', 'SET', 'SHOW', 'SKIP', 'TERMINATE', 'UNWIND', 'USE', 'WHEN', 'WITH' or '{' (line 1, column 11 (offset: 10))), not promoted"
+  },
+  {
+   "id": "bom-inside-statement",
+   "input": "",
+   "statement": "RETURN \ufeff1 AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on a byte order mark inside the statement text; Neo4j 2026.09.0 CYPHER 25 answered an error (Neo.ClientError.Statement.SyntaxError: Invalid input '\ufeff': expected an expression, '*', 'ALL' or 'DISTINCT' (line 1, column 18 (offset: 17))), not promoted"
+  },
+  {
+   "id": "nul-in-value",
+   "input": "a\u0000b",
+   "statement": "RETURN $s AS r",
+   "expected": {
+    "value": "a\u0000b"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN $s AS r on input \"a\\u0000b\" returned \"a\\u0000b\""
+  },
+  {
+   "id": "nul-in-literal",
+   "input": "a\u0000b",
+   "statement": "RETURN 'a\\u0000b' AS r",
+   "expected": {
+    "value": "a\u0000b"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN 'a\\u0000b' AS r on input \"a\\u0000b\" returned \"a\\u0000b\""
+  },
+  {
+   "id": "nul-stored-property",
+   "input": "a\u0000b",
+   "statement": "CREATE (n:N {v: $s}) RETURN n.v AS r",
+   "expected": {
+    "value": "a\u0000b"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - CREATE (n:N {v: $s}) RETURN n.v AS r on input \"a\\u0000b\" returned \"a\\u0000b\""
+  },
+  {
+   "id": "nul-in-statement-text",
+   "input": "",
+   "statement": "RETURN 'a\u0000b' AS r",
+   "expected": {
+    "value": "a\u0000b"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN 'a\\u0000b' AS r on input \"\" returned \"a\\u0000b\""
+  },
+  {
+   "id": "control-chars-in-value",
+   "input": "\u0001\u001f\u007f\u0085\u2028\u2029",
+   "statement": "RETURN $s AS r",
+   "expected": {
+    "value": "\u0001\u001f\u007f\u0085\u2028\u2029"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN $s AS r on input \"\\u0001\\u001f\\u007f\\u0085\\u2028\\u2029\" returned \"\\u0001\\u001f\\u007f\\u0085\\u2028\\u2029\""
+  },
+  {
+   "id": "control-chars-size",
+   "input": "\u0001\u001f\u007f\u0085\u2028\u2029",
+   "statement": "RETURN size($s) AS r",
+   "expected": {
+    "value": 6
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN size($s) AS r on input \"\\u0001\\u001f\\u007f\\u0085\\u2028\\u2029\" returned 6"
+  },
+  {
+   "id": "control-chars-size-literal",
+   "input": "\u0001\u001f\u007f\u0085\u2028\u2029",
+   "statement": "RETURN size('\\u0001\\u001F\\u007F\\u0085\\u2028\\u2029') AS r",
+   "expected": {
+    "value": 6
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form control-chars-size: identical answers for literal and parameter (6)",
+   "same_as": "control-chars-size"
+  },
+  {
+   "id": "noncharacter-in-value",
+   "input": "a\ufffeb\uffffc",
+   "statement": "RETURN $s AS r",
+   "expected": {
+    "value": "a\ufffeb\uffffc"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN $s AS r on input \"a\\ufffeb\\uffffc\" returned \"a\\ufffeb\\uffffc\""
+  },
+  {
+   "id": "tostring-of-value",
+   "input": "e\u0301\ud83d\ude00",
+   "statement": "RETURN toString($s) AS r",
+   "expected": {
+    "value": "e\u0301\ud83d\ude00"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN toString($s) AS r on input \"e\\u0301\\ud83d\\ude00\" returned \"e\\u0301\\ud83d\\ude00\""
+  },
+  {
+   "id": "tostring-of-value-literal",
+   "input": "e\u0301\ud83d\ude00",
+   "statement": "RETURN toString('e\\u0301\\uD83D\\uDE00') AS r",
+   "expected": {
+    "value": "e\u0301\ud83d\ude00"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - the literal form answers like the parameter form tostring-of-value: identical answers for literal and parameter (\"e\\u0301\\ud83d\\ude00\")",
+   "same_as": "tostring-of-value"
+  },
+  {
+   "id": "string-concat-nfd",
+   "input": "e",
+   "statement": "RETURN $s + '\u0301' AS r",
+   "expected": {
+    "value": "e\u0301"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN $s + '\u0301' AS r on input \"e\" returned \"e\\u0301\""
+  },
+  {
+   "id": "wire-utf8-encoded-lone-surrogate",
+   "input_wire": {
+    "utf8_hex": "eda080"
+   },
+   "statement": "RETURN $s AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on a lone surrogate (U+D800) encoded as UTF-8 bytes in a parameter",
+   "deferred": {
+    "rust": "a Rust &str is valid UTF-8 by construction, so these bytes cannot be passed to the embedded API; wire surfaces only"
+   }
+  },
+  {
+   "id": "wire-truncated-utf8",
+   "input_wire": {
+    "utf8_hex": "c3"
+   },
+   "statement": "RETURN $s AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on a truncated UTF-8 sequence in a parameter",
+   "deferred": {
+    "rust": "a Rust &str is valid UTF-8 by construction, so these bytes cannot be passed to the embedded API; wire surfaces only"
+   }
+  },
+  {
+   "id": "wire-overlong-utf8",
+   "input_wire": {
+    "utf8_hex": "c0af"
+   },
+   "statement": "RETURN $s AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on an overlong UTF-8 encoding in a parameter",
+   "deferred": {
+    "rust": "a Rust &str is valid UTF-8 by construction, so these bytes cannot be passed to the embedded API; wire surfaces only"
+   }
+  },
+  {
+   "id": "wire-beyond-unicode-utf8",
+   "input_wire": {
+    "utf8_hex": "f4908080"
+   },
+   "statement": "RETURN $s AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on a UTF-8 sequence above U+10FFFF in a parameter",
+   "deferred": {
+    "rust": "a Rust &str is valid UTF-8 by construction, so these bytes cannot be passed to the embedded API; wire surfaces only"
+   }
+  },
+  {
+   "id": "wire-valid-utf8-after-invalid-byte",
+   "input_wire": {
+    "utf8_hex": "61ff62"
+   },
+   "statement": "RETURN $s AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on an invalid byte between valid characters in a parameter",
+   "deferred": {
+    "rust": "a Rust &str is valid UTF-8 by construction, so these bytes cannot be passed to the embedded API; wire surfaces only"
+   }
+  },
+  {
+   "id": "wire-json-lone-high-surrogate",
+   "input_wire": {
+    "json_escape": "\\ud800"
+   },
+   "statement": "RETURN $s AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on a lone high surrogate escape in a JSON request body",
+   "deferred": {
+    "rust": "a Rust &str is valid UTF-8 by construction, so these bytes cannot be passed to the embedded API; wire surfaces only",
+    "bolt": "a JSON request-body escape has no Bolt form: PackStream carries string bytes, which the utf8_hex cases cover"
+   }
+  },
+  {
+   "id": "wire-json-lone-low-surrogate",
+   "input_wire": {
+    "json_escape": "\\udc00"
+   },
+   "statement": "RETURN $s AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on a lone low surrogate escape in a JSON request body",
+   "deferred": {
+    "rust": "a Rust &str is valid UTF-8 by construction, so these bytes cannot be passed to the embedded API; wire surfaces only",
+    "bolt": "a JSON request-body escape has no Bolt form: PackStream carries string bytes, which the utf8_hex cases cover"
+   }
+  },
+  {
+   "id": "wire-json-reversed-surrogate-pair",
+   "input_wire": {
+    "json_escape": "\\udc00\\ud800"
+   },
+   "statement": "RETURN $s AS r",
+   "expected": "undecided",
+   "rationale": "undecided - the docs are silent on a reversed surrogate pair escape in a JSON request body",
+   "deferred": {
+    "rust": "a Rust &str is valid UTF-8 by construction, so these bytes cannot be passed to the embedded API; wire surfaces only",
+    "bolt": "a JSON request-body escape has no Bolt form: PackStream carries string bytes, which the utf8_hex cases cover"
+   }
+  },
+  {
+   "id": "zwj-family-four-size",
+   "input": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+   "statement": "RETURN size($s) AS r",
+   "expected": {
+    "value": 7
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN size($s) AS r on input \"\\ud83d\\udc68\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67\\u200d\\ud83d\\udc66\" returned 7"
+  },
+  {
+   "id": "zwj-family-four-reverse",
+   "input": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+   "statement": "RETURN reverse($s) AS r",
+   "expected": {
+    "value": "\ud83d\udc66\u200d\ud83d\udc67\u200d\ud83d\udc69\u200d\ud83d\udc68"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN reverse($s) AS r on input \"\\ud83d\\udc68\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67\\u200d\\ud83d\\udc66\" returned \"\\ud83d\\udc66\\u200d\\ud83d\\udc67\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc68\""
+  },
+  {
+   "id": "literal-capital-u-escape-is-ten-characters",
+   "input": "",
+   "statement": "RETURN '\\U0001F600' AS r, size('\\U0001F600') AS n",
+   "expected": {
+    "rows": [
+     [
+      "\\U0001F600",
+      10
+     ]
+    ]
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN '\\U0001F600' AS r, size('\\U0001F600') AS n on input \"\" returned [[\"\\\\U0001F600\",10]]; no document defines a backslash-U escape"
+  },
+  {
+   "id": "substring-negative-start",
+   "input": "abc",
+   "statement": "RETURN substring($s, -1) AS r",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.ArgumentError"
+    }
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN substring($s, -1) AS r on input \"abc\" answered the error Neo.ClientError.Statement.ArgumentError"
+  },
+  {
+   "id": "substring-negative-length",
+   "input": "abc",
+   "statement": "RETURN substring($s, 0, -1) AS r",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.ArgumentError"
+    }
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN substring($s, 0, -1) AS r on input \"abc\" answered the error Neo.ClientError.Statement.ArgumentError"
+  },
+  {
+   "id": "left-negative-length",
+   "input": "abc",
+   "statement": "RETURN left($s, -1) AS r",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.ArgumentError"
+    }
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN left($s, -1) AS r on input \"abc\" answered the error Neo.ClientError.Statement.ArgumentError"
+  },
+  {
+   "id": "right-negative-length",
+   "input": "abc",
+   "statement": "RETURN right($s, -1) AS r",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.ArgumentError"
+    }
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN right($s, -1) AS r on input \"abc\" answered the error Neo.ClientError.Statement.ArgumentError"
+  },
+  {
+   "id": "substring-zero-length",
+   "input": "abc",
+   "statement": "RETURN substring($s, 1, 0) AS r",
+   "expected": {
+    "value": ""
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN substring($s, 1, 0) AS r on input \"abc\" returned \"\""
+  },
+  {
+   "id": "substring-start-past-end-with-length",
+   "input": "abc",
+   "statement": "RETURN substring($s, 5, 1) AS r",
+   "expected": {
+    "value": ""
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN substring($s, 5, 1) AS r on input \"abc\" returned \"\""
+  },
+  {
+   "id": "left-past-end",
+   "input": "abc",
+   "statement": "RETURN left($s, 10) AS r",
+   "expected": {
+    "value": "abc"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN left($s, 10) AS r on input \"abc\" returned \"abc\""
+  },
+  {
+   "id": "right-past-end",
+   "input": "abc",
+   "statement": "RETURN right($s, 10) AS r",
+   "expected": {
+    "value": "abc"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN right($s, 10) AS r on input \"abc\" returned \"abc\""
+  },
+  {
+   "id": "trim-explicit-multichar",
+   "input": "abxba",
+   "statement": "RETURN trim(BOTH 'ab' FROM $s) AS r",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.ArgumentError"
+    }
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim(BOTH 'ab' FROM $s) AS r on input \"abxba\" answered the error Neo.ClientError.Statement.ArgumentError"
+  },
+  {
+   "id": "trim-explicit-empty",
+   "input": " x ",
+   "statement": "RETURN trim(BOTH '' FROM $s) AS r",
+   "expected": {
+    "error": {
+     "neo4j_code": "Neo.ClientError.Statement.ArgumentError"
+    }
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim(BOTH '' FROM $s) AS r on input \" x \" answered the error Neo.ClientError.Statement.ArgumentError"
+  },
+  {
+   "id": "trim-explicit-leading-base-letter",
+   "input": "e\u0301x",
+   "statement": "RETURN trim(LEADING 'e' FROM $s) AS r",
+   "expected": {
+    "value": "\u0301x"
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN trim(LEADING 'e' FROM $s) AS r on input \"e\\u0301x\" returned \"\\u0301x\""
+  },
+  {
+   "id": "substring-astral-pair",
+   "input": "a\ud83d\ude00b",
+   "statement": "RETURN substring($s, 1, 1) AS r, substring($s, 2, 1) AS r2",
+   "expected": {
+    "rows": [
+     [
+      "\ud83d\ude00",
+      "b"
+     ]
+    ]
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN substring($s, 1, 1) AS r, substring($s, 2, 1) AS r2 on input \"a\\ud83d\\ude00b\" returned [[\"\\ud83d\\ude00\",\"b\"]]"
+  },
+  {
+   "id": "left-right-astral-pair",
+   "input": "\ud83d\ude00\ud83d\ude00",
+   "statement": "RETURN left($s, 1) AS r, right($s, 1) AS r2",
+   "expected": {
+    "rows": [
+     [
+      "\ud83d\ude00",
+      "\ud83d\ude00"
+     ]
+    ]
+   },
+   "rationale": "neo4j-2026.09.0 CYPHER 25 - RETURN left($s, 1) AS r, right($s, 1) AS r2 on input \"\\ud83d\\ude00\\ud83d\\ude00\" returned [[\"\\ud83d\\ude00\",\"\\ud83d\\ude00\"]]"
+  }
+ ]
+}

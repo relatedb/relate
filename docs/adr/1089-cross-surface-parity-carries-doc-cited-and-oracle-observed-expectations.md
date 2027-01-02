@@ -5,7 +5,7 @@ claim: d26c4add3aadbfda3f2680ee0ac65881a13bcdfc
 date: 2026-12-31
 deciders: Relate maintainers
 name: 1089-cross-surface-parity-carries-doc-cited-and-oracle-observed-expectations
-status: proposed
+status: accepted
 tags:
   - conformance
   - parity

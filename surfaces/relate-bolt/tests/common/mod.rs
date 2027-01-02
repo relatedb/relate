@@ -332,6 +332,141 @@ pub fn run_and_pull(
     }
 }
 
+/// What a RUN and its PULL returned: the column names the RUN reply states,
+/// every RECORD's values, and the PULL summary metadata.
+// Sanctioned per-root dead code (module convention): see `try_run_and_pull`.
+#[allow(dead_code)]
+#[derive(Debug)]
+pub struct Pulled {
+    pub fields: Vec<String>,
+    pub records: Vec<Vec<Pack>>,
+    pub summary: Vec<(Pack, Pack)>,
+}
+
+/// A statement the server refused (a FAILURE in reply to the RUN or the
+/// PULL) or a reply the harness could not read.
+// Sanctioned per-root dead code (module convention): see `try_run_and_pull`.
+#[allow(dead_code)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum RunError {
+    /// The server's FAILURE metadata: the Neo4j status code and the message.
+    Failure { code: String, message: String },
+    /// A transport or decoding problem, or a reply that is neither the
+    /// expected SUCCESS, RECORD nor FAILURE.
+    Protocol(String),
+}
+
+#[allow(dead_code)] // only `try_run_and_pull` reads it
+fn failure_of(fields: Vec<Pack>) -> RunError {
+    let Some(Pack::Map(meta)) = fields.into_iter().next() else {
+        return RunError::Protocol("a FAILURE carries one metadata map".into());
+    };
+    let text = |key: &str| {
+        meta.iter()
+            .find(|(k, _)| k.as_str() == Some(key))
+            .and_then(|(_, v)| v.as_str())
+            .map(str::to_string)
+    };
+    match (text("code"), text("message")) {
+        (Some(code), Some(message)) => RunError::Failure { code, message },
+        _ => RunError::Protocol(format!("a FAILURE without a code and a message: {meta:?}")),
+    }
+}
+
+#[allow(dead_code)] // only `try_run_and_pull` reads it
+fn read_reply(client: &mut TcpStream) -> Result<Pack, RunError> {
+    let payload = relate_bolt::protocol::read_message(client)
+        .map_err(|e| RunError::Protocol(format!("reading a reply: {e}")))?;
+    decode(&payload).map_err(|e| RunError::Protocol(format!("decoding a reply: {e}")))
+}
+
+/// Fallible [`run_and_pull`]: RUN `cypher` with `params`, PULL everything,
+/// and return the column names, the RECORDs and the summary, or the
+/// server's FAILURE as a value instead of a panic. After a FAILURE the
+/// connection is in the FAILED state and needs a RESET before it runs
+/// another statement.
+// Sanctioned per-root dead code (module convention): consumed by the Bolt
+// parity runner and the root that proves this helper (`concurrency`).
+#[allow(dead_code)]
+pub fn try_run_and_pull(
+    client: &mut TcpStream,
+    cypher: &str,
+    params: Vec<(Pack, Pack)>,
+) -> Result<Pulled, RunError> {
+    send(
+        client,
+        0x10,
+        vec![Pack::String(cypher.into()), Pack::Map(params)],
+    );
+    let run = match read_reply(client)? {
+        Pack::Struct { tag: 0x70, fields } => fields,
+        Pack::Struct { tag: 0x7F, fields } => return Err(failure_of(fields)),
+        other => return Err(RunError::Protocol(format!("RUN replied {other:?}"))),
+    };
+    let fields = match run.into_iter().next() {
+        Some(Pack::Map(meta)) => match meta.into_iter().find(|(k, _)| k.as_str() == Some("fields"))
+        {
+            Some((_, Pack::List(names))) => names
+                .into_iter()
+                .map(|n| match n {
+                    Pack::String(name) => Ok(name),
+                    other => Err(RunError::Protocol(format!(
+                        "a column name is a String, got {other:?}"
+                    ))),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            other => {
+                return Err(RunError::Protocol(format!(
+                    "RUN SUCCESS has no `fields` list: {other:?}"
+                )))
+            }
+        },
+        other => {
+            return Err(RunError::Protocol(format!(
+                "RUN SUCCESS carries no metadata map: {other:?}"
+            )))
+        }
+    };
+    send(
+        client,
+        0x3F,
+        vec![Pack::Map(vec![(Pack::String("n".into()), Pack::Int(-1))])],
+    );
+    let mut records = Vec::new();
+    loop {
+        match read_reply(client)? {
+            Pack::Struct { tag: 0x71, fields } => match fields.into_iter().next() {
+                Some(Pack::List(values)) => records.push(values),
+                other => {
+                    return Err(RunError::Protocol(format!(
+                        "a RECORD carries one list, got {other:?}"
+                    )))
+                }
+            },
+            Pack::Struct {
+                tag: 0x70,
+                fields: meta,
+            } => {
+                let summary = match meta.into_iter().next() {
+                    Some(Pack::Map(meta)) => meta,
+                    other => {
+                        return Err(RunError::Protocol(format!(
+                            "PULL SUCCESS carries a map, got {other:?}"
+                        )))
+                    }
+                };
+                return Ok(Pulled {
+                    fields,
+                    records,
+                    summary,
+                });
+            }
+            Pack::Struct { tag: 0x7F, fields } => return Err(failure_of(fields)),
+            other => return Err(RunError::Protocol(format!("PULL replied {other:?}"))),
+        }
+    }
+}
+
 /// Raw HTTP WebSocket upgrade request bytes: the one definition lives in
 /// the shared test-support crate; re-exported so the e2e roots keep their
 /// `common::upgrade_request` path.

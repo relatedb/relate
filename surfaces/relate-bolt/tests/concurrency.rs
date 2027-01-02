@@ -8,7 +8,7 @@ mod common;
 use common::packstream::{decode, Pack};
 use common::{
     connect_and_hello, is_success, read_message, run_and_pull, send, start_server,
-    try_connect_and_hello,
+    try_connect_and_hello, try_run_and_pull, RunError,
 };
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -374,4 +374,44 @@ fn connection_cap_rejects_over_cap_and_recovers_e2e() {
         "the cap never recovered after a session ended",
     );
     run_return(&mut session, 2);
+}
+
+/// The fallible RUN + PULL helper the Bolt parity runner reads answers with:
+/// a success carries the column names, the RECORDs and the summary, and a
+/// refused statement is a value (the server's code and message), never a
+/// panic. After the FAILURE a RESET returns the session to READY.
+#[test]
+fn try_run_and_pull_returns_rows_and_a_refusal_as_values() {
+    let server = start_server(&["--auth", "none"]);
+    let mut session = connect_and_hello(&server.addr);
+
+    let pulled = try_run_and_pull(&mut session, "RETURN 1 AS a, 'x' AS b", vec![]).expect("rows");
+    assert_eq!(pulled.fields, vec!["a", "b"]);
+    assert_eq!(
+        pulled.records,
+        vec![vec![Pack::Int(1), Pack::String("x".into())]]
+    );
+    assert!(
+        pulled
+            .summary
+            .iter()
+            .any(|(k, _)| k.as_str() == Some("type")),
+        "the PULL summary names the query type: {:?}",
+        pulled.summary
+    );
+
+    let Err(RunError::Failure { code, message }) =
+        try_run_and_pull(&mut session, "CREATE (:`` )", vec![])
+    else {
+        panic!("an empty label must be refused");
+    };
+    assert_eq!(code, "Neo.ClientError.Statement.SyntaxError");
+    assert!(message.contains("42I11"), "{message}");
+
+    send(&mut session, 0x0F, vec![]);
+    assert!(
+        is_success(&read_message(&mut session)),
+        "RESET returns to READY"
+    );
+    run_return(&mut session, 3);
 }

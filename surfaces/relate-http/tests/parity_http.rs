@@ -26,8 +26,9 @@ use relate::Database;
 use relate_auth::AuthConfig;
 use relate_http::{serve, HttpConfig};
 use relate_test_support::parity::{
-    compare, counters_from_wire, judge, load_reference, load_scenarios, notification_codes,
-    reference_for, Failure, Outcome, Rows, Scenario, Surface, Val,
+    compare, counters_from_wire, judge, judge_strings, load_reference, load_scenarios,
+    load_string_cases, notification_codes, reference_for, rust_answers, Answer, Failure, Input,
+    Outcome, Rows, Scenario, StringCase, Surface, SurfaceAnswers, Val, WireInput,
 };
 use serde_json::Value as Json;
 
@@ -234,4 +235,143 @@ fn a_dropped_non_empty_notification_list_is_not_read_as_empty() {
             .any(|d| d.field == relate_test_support::parity::Field::Notifications),
         "{found:?}"
     );
+}
+
+/// One string case on a fresh server: the setup, then the statement with the
+/// text as the JSON parameter `$s`. The envelope carries `errors[0].code`
+/// (a GQLSTATUS) and `errors[0].message`; it carries no Neo4j code.
+fn string_answer(case: &StringCase, text: &str) -> Answer {
+    let base = start();
+    for statement in case.setup_text() {
+        let reply = post(&base, &statement, &Json::Object(Default::default()));
+        assert!(
+            reply.get("errors").is_none(),
+            "{}: setup `{statement}`: {reply}",
+            case.id
+        );
+    }
+    let parameters = serde_json::json!({ "s": text });
+    let reply = post(&base, &case.statement_text(), &parameters);
+    if let Some(errors) = reply.get("errors").and_then(Json::as_array) {
+        return Answer {
+            outcome: Outcome::Failed(Failure {
+                gql_status: Some(errors[0]["code"].as_str().expect("an error code").into()),
+                neo4j_code: None,
+            }),
+            message: errors[0]["message"].as_str().map(str::to_string),
+        };
+    }
+    let data = &reply["data"];
+    Answer {
+        outcome: Outcome::Rows(Rows {
+            columns: data["fields"]
+                .as_array()
+                .expect("fields")
+                .iter()
+                .map(|c| c.as_str().expect("a field name").to_string())
+                .collect(),
+            rows: read_rows(data, &case.id),
+            query_type: None,
+            namespace: None,
+            counters: None,
+            notifications: None,
+        }),
+        message: None,
+    }
+}
+
+#[test]
+fn http_answers_every_string_case_as_the_documents_decide_and_as_the_rust_api_does() {
+    let all = load_string_cases();
+    let cases: Vec<StringCase> = all.into_iter().filter(|c| c.text().is_some()).collect();
+    assert!(!cases.is_empty(), "no text case to run");
+    let http: SurfaceAnswers = cases
+        .iter()
+        .map(|case| {
+            let text = case.text().expect("a text case");
+            (case.id.clone(), string_answer(case, text))
+        })
+        .collect();
+    let runs = vec![(Surface::RustApi, rust_answers(&cases)), (SURFACE, http)];
+    match judge_strings(&cases, &runs) {
+        Ok(summary) => {
+            println!("{summary}");
+            eprintln!("{summary}");
+        }
+        Err(message) => panic!("{message}"),
+    }
+}
+
+/// The raw request body for a wire-only input: the JSON text between the
+/// quotes of `$s` is the escape itself or the bytes themselves.
+fn raw_body(input: &WireInput) -> Vec<u8> {
+    let mut body = br#"{"statement":"RETURN $s AS r","parameters":{"s":""#.to_vec();
+    match input {
+        WireInput::Utf8(bytes) => body.extend(bytes),
+        WireInput::JsonEscape(text) => body.extend(text.as_bytes()),
+    }
+    body.extend(br#""}}"#);
+    body
+}
+
+/// What HTTP did with one raw body: status and the start of the reply. Never
+/// an expectation.
+fn observe(base: &str, body: &[u8]) -> String {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    match agent
+        .post(&format!("{base}/db/neo4j/query/v2"))
+        .header("Content-Type", "application/json")
+        .send(body)
+    {
+        Ok(mut response) => {
+            let status = response.status().as_u16();
+            match response.body_mut().read_to_vec() {
+                Ok(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    let shown: String = text.chars().take(300).collect();
+                    format!("HTTP {status} {shown}")
+                }
+                Err(e) => format!("HTTP {status} body unreadable: {e}"),
+            }
+        }
+        Err(e) => format!("no reply: {e}"),
+    }
+}
+
+#[test]
+fn http_observed_wire_behaviour_for_bytes_a_rust_string_cannot_hold() {
+    let base = start();
+    let mut lines = Vec::new();
+    for case in load_string_cases() {
+        let Input::Wire(wire) = &case.input else {
+            continue;
+        };
+        let what = match wire {
+            WireInput::Utf8(bytes) => format!("bytes={}", relate_test_support::hex(bytes)),
+            WireInput::JsonEscape(text) => format!("json-escape={text}"),
+        };
+        lines.push(format!(
+            "{} {what} -> {}",
+            case.id,
+            observe(&base, &raw_body(wire))
+        ));
+        // The only assertion: the server is still up and answers.
+        let reply = post(&base, "RETURN 1 AS n", &Json::Object(Default::default()));
+        assert_eq!(
+            reply["data"]["values"],
+            serde_json::json!([[1]]),
+            "{}",
+            case.id
+        );
+    }
+    assert!(!lines.is_empty(), "no wire-only input ran");
+    let block = format!(
+        "\n######## OBSERVED WIRE BEHAVIOUR (http): what the server did, never an expectation; asserted only: it stays up and answers RETURN 1 ########\n{}\n######## END OBSERVED WIRE BEHAVIOUR ########\n",
+        lines.join("\n")
+    );
+    println!("{block}");
+    eprintln!("{block}");
 }

@@ -6,36 +6,15 @@
 
 use relate::{Database, Value};
 use relate_test_support::parity::{
-    check_reference, counters_from_wire, load_scenarios, Counters, Failure, Outcome, Rows,
-    Scenario, Val,
+    check_reference, counters_from_wire, load_scenarios, Counters, Failure, Outcome, Rows, Scenario,
 };
 use serde_json::Value as Json;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The Rust API's value in the normalized form. A value class the first
 /// slice does not normalize is a refusal that names it, never a guess:
 /// the scenario must say it is deferred instead.
-fn normalize(value: &Value) -> Result<Val, String> {
-    Ok(match value {
-        Value::Null => Val::Null,
-        Value::Bool(b) => Val::Bool(*b),
-        Value::Int(i) => Val::Int(*i),
-        Value::Float(f) => Val::float(*f),
-        Value::String(s) => Val::Str(s.to_string()),
-        Value::List(items) => Val::List(items.iter().map(normalize).collect::<Result<_, _>>()?),
-        Value::Map(map) => Val::Map(
-            map.iter()
-                .map(|(k, v)| Ok((k.clone(), normalize(v)?)))
-                .collect::<Result<BTreeMap<_, _>, String>>()?,
-        ),
-        other => {
-            return Err(format!(
-                "value class not normalized in this slice: {other:?}"
-            ))
-        }
-    })
-}
+pub(crate) use relate_test_support::parity::rust_value as normalize;
 
 /// The 11 counters as the wire states them (ADR-1056): the engine's own wire
 /// encoder renders the snapshot and the gate's strict reader reads it back, so
