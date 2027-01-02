@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use rand::rngs::StdRng;
 use rand::seq::IteratorRandom;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use relate::{Connection, Result};
 
 use super::{
@@ -301,7 +301,7 @@ impl Workload {
             .iter()
             .filter(|a| pred(a))
             .cloned()
-            .choose_multiple(&mut self.rng, n)
+            .sample(&mut self.rng, n)
     }
 
     fn pick_distinct(&mut self, n: usize) -> Vec<String> {

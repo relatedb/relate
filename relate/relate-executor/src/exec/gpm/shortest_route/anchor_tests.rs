@@ -7,7 +7,7 @@
 //! where the scratch overlay holds uncommitted nodes and relationships.
 
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use relate_core::{CapacityKind, Error, Value};
 use relate_ir::Direction;
 

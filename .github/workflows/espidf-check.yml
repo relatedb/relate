@@ -60,7 +60,7 @@ jobs:
         with:
           mold: "false"
       - name: Install espup
-        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: espup
       - name: espup install (the Xtensa Rust toolchain and LLVM)
@@ -92,7 +92,7 @@ jobs:
       # lacks st_mtime / AT_FDCWD); Espressif's `esp` toolchain carries the
       # patched std the Xtensa job already uses, and builds RISC-V targets too.
       - name: Install espup
-        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: espup
       - name: espup install (Espressif's Rust toolchain)

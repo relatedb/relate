@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{SecondsFormat, Utc};
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
-use rand::Rng;
+use rand::RngExt;
 use relate::{
     Connection, Database, DurabilityMode, Error, OpenOptions, QueryResult, Result, Value,
 };

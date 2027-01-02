@@ -10,7 +10,7 @@
 //! `0→1`, `1→2`, `2→3`, `3→0` and the self-loop `2→2`, all type `R`.
 
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use relate_core::Value;
 
 use crate::exec::test_support::{build, exec_cypher, try_exec_cypher, Builder};

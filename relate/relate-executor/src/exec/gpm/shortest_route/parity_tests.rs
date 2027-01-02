@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use relate_core::{NodeId, Path, Value};
 use relate_ir::Direction;
 

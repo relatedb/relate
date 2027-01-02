@@ -2,7 +2,7 @@
 
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,7 +151,7 @@ pub fn generate(cfg: &FraudConfig) -> FraudGraph {
     let ordinary = &accounts[..n_accounts];
     let fanout_k = cfg.fanout_k.clamp(3, ordinary.len());
     let dests: Vec<String> = ordinary
-        .choose_multiple(&mut rng, fanout_k)
+        .sample(&mut rng, fanout_k)
         .map(|a| a.id.clone())
         .collect();
     for d in &dests {

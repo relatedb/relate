@@ -1,7 +1,7 @@
 //! Seeded synthetic enterprise-identity (IAM / directory) graph.
 
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
