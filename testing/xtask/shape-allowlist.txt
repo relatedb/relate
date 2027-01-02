@@ -38,7 +38,6 @@ double-path testing/relate-datasets/src/loadtest.rs::identity -- predates the on
 
 # limit-const: integer MAX_*/*_CAP/*_LIMIT constants outside the limits table (ADR-0996).
 limit-const relate/relate-codec-markdown/src/label_keys.rs::MAX_STEM_BYTES -- predates the limits table; re-point it to a row or justify it
-limit-const relate/relate-core/src/lib.rs::MAX_WIRE_MESSAGE_BYTES -- predates the limits table; re-point it to a row or justify it
 limit-const relate/relate-core/src/plan_sample.rs::MAX_PLAN_SAMPLE_BUDGET -- predates the limits table; re-point it to a row or justify it
 limit-const relate/relate-core/src/query_threads.rs::MAX_QUERY_THREADS -- predates the limits table; re-point it to a row or justify it
 limit-const relate/relate-core/src/temporal/duration.rs::MAX_DAY -- predates the limits table; re-point it to a row or justify it

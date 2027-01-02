@@ -502,7 +502,9 @@ the classic `code` and `message`, and a 6.0 FAILURE carries the status beside
 them ([Failure codes](#failure-codes-adr-0307), ADR-1018 decision 6).
 
 Incoming chunked Bolt messages have a **16 MiB (16,777,216-byte) total
-payload cap**, accumulated across all chunks, not a per-chunk allowance.
+payload cap**, accumulated across all chunks, not a per-chunk allowance
+(the [`bolt-message-bytes`](../../reference/limits.md#bolt-message-bytes)
+row of the implementation limits).
 A chunk that would exceed it is rejected before that chunk is allocated or
 read: the server answers one FAILURE `Neo.ClientError.Request.Invalid` with the
 text `Bolt message too large: it exceeds the limit of 16777216 bytes. Split the

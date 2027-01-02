@@ -132,9 +132,13 @@ pub const INHERITANCE_DEPTH: u32 = 500;
 pub const FULLTEXT_GROUP_DEPTH: u32 = 64;
 /// Clauses in one fulltext query (ADR-0578, ADR-0805).
 pub const FULLTEXT_QUERY_CLAUSES: u32 = 1024;
+/// Payload bytes of one wire message (ADR-0514): the cap Bolt's chunked
+/// framing holds one message to, across all its chunks, and the C ABI's
+/// params builder holds one string value to. 16 MiB.
+pub const WIRE_MESSAGE_BYTES: u64 = 16 * 1024 * 1024;
 /// Bytes the Bolt server reads and discards from a client after refusing an
-/// oversize message, before it closes (ADR-1039): twice the 16 MiB wire cap.
-pub const BOLT_OVERSIZE_DRAIN_BYTES: u64 = 32 * 1024 * 1024;
+/// oversize message, before it closes (ADR-1039): twice the wire cap.
+pub const BOLT_OVERSIZE_DRAIN_BYTES: u64 = 2 * WIRE_MESSAGE_BYTES;
 /// Versions the Bolt manifest handshake may offer (ADR-1018): the count
 /// VarInt's cap, which bounds the pre-auth reply before any allocation.
 pub const BOLT_MANIFEST_ENTRIES: u64 = 16;
@@ -325,6 +329,16 @@ limits! {
         knob: None,
         surfaces: &[],
         doc: "Most clauses one fulltext query may carry.",
+    },
+    BoltMessageBytes {
+        name: "bolt-message-bytes",
+        class: Resource,
+        value: LimitValue::Fixed(WIRE_MESSAGE_BYTES),
+        unit: Bytes,
+        refusal: RUNTIME_42000,
+        knob: None,
+        surfaces: &[],
+        doc: "Largest Bolt message the server accepts, counted over all its chunks; it refuses a larger one and closes that connection, so split the request.",
     },
     BoltOversizeDrainBytes {
         name: "bolt-oversize-drain-bytes",

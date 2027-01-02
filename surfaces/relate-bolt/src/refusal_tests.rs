@@ -8,6 +8,7 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 use relate_core::MAX_WIRE_MESSAGE_BYTES;
+use relate_model::limits::{LimitId, LimitValue};
 
 use crate::failures::{RefusalClass, REQUEST_INVALID_CODE};
 use crate::packstream::{chunk_message, decode, struct_msg};
@@ -54,6 +55,22 @@ fn every_refusal_class_maps_to_a_client_error_and_a_gql_status() {
     assert_ne!(
         RefusalClass::RequestTooNested.message(),
         RefusalClass::MessageTooLarge.message()
+    );
+}
+
+#[test]
+fn the_limits_table_states_the_cap_and_the_status_the_wire_enforces() {
+    let row = LimitId::BoltMessageBytes.row();
+    assert_eq!(
+        row.value,
+        LimitValue::Fixed(crate::framing::MAX_MESSAGE_BYTES as u64),
+        "the published row is the cap the framer enforces"
+    );
+    let refusal = row.refusal.expect("the row records its refusal");
+    assert_eq!(
+        refusal.gql_status,
+        RefusalClass::MessageTooLarge.failure().gql().0,
+        "the published status is the one the FAILURE carries"
     );
 }
 

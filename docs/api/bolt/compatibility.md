@@ -293,6 +293,21 @@ records under
   `BINARY` stamp in `surfaces/relate-bolt/tests/compat/scripts/values/bytes-param-roundtrip.bolt`
   and the `ANY` stamp in `surfaces/relate-bolt/tests/compat/scripts/protocol/runtime-error-at-pull.bolt`.
 
+## Message size
+
+One Bolt message carries at most 16 MiB of payload, counted over all its
+chunks: the
+[`bolt-message-bytes`](../../reference/limits.md#bolt-message-bytes) row
+of the implementation limits. A larger message is answered with one
+FAILURE `Neo.ClientError.Request.Invalid` (`Bolt message too large`) and
+that connection closes
+([spec](spec.md#parameter-value-decoding-adr-0177), ADR-1039).
+
+An application that writes rows in batches sizes one `UNWIND $rows`
+parameter under the cap. A float is 9 bytes on the wire, so a
+384-dimension embedding sent as a list of floats is about 3.4 KiB, and
+4,000 such rows are about 13 MiB.
+
 ## Shared-backend interop rules (LABS-595 to 598)
 
 Rules for one client backend — the same code, on the official Neo4j
