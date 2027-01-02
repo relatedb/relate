@@ -391,3 +391,8 @@ today's figure is the charged census:
   interning order; this record is correct with any id assignment.
 - The 32 B `Value` slot stays for transient query values; this decision
   supersedes it only as the stored-property representation.
+
+## Later references
+
+[ADR-1087](./1087-vector-property-packs-as-coordinate-bytes.md) stores a vector as
+its coordinate bytes under its own record tag instead of the tagged-JSON blob.

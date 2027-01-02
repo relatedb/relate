@@ -549,3 +549,163 @@ fn a_value_the_stored_form_cannot_carry_is_refused_at_encode() {
     });
     assert_eq!(round_trip(&[(1, edge.clone())]), vec![(1, edge)]);
 }
+
+/// One vector of every coordinate kind, and the integer family under the
+/// float kinds (legal beside the kind's own family).
+fn one_vector_of_every_kind() -> Vec<Value> {
+    vec![
+        Value::vector(
+            VectorCoordKind::Int8,
+            VectorCoords::from_int(vec![-3, 0, 7]),
+        ),
+        Value::vector(
+            VectorCoordKind::Int16,
+            VectorCoords::from_int(vec![300, -2]),
+        ),
+        Value::vector(VectorCoordKind::Int32, VectorCoords::from_int(vec![70_000])),
+        Value::vector(
+            VectorCoordKind::Int64,
+            VectorCoords::from_int(vec![i64::MAX, i64::MIN]),
+        ),
+        Value::vector(
+            VectorCoordKind::Float16,
+            VectorCoords::from_f16_bits(vec![0x3c00u16, 0xc000]),
+        ),
+        Value::vector(
+            VectorCoordKind::BFloat16,
+            VectorCoords::from_bf16_bits(vec![0x3f80u16]),
+        ),
+        Value::vector(
+            VectorCoordKind::Float32,
+            VectorCoords::from_f32(vec![0.5, -1.25, 3.0]),
+        ),
+        Value::vector(
+            VectorCoordKind::Float64,
+            VectorCoords::from_f64(vec![1e300, -0.1]),
+        ),
+        Value::vector(VectorCoordKind::Float32, VectorCoords::from_int(vec![1, 2])),
+        Value::vector(
+            VectorCoordKind::Float32,
+            VectorCoords::from_f32(Vec::<f32>::new()),
+        ),
+    ]
+}
+
+#[test]
+fn a_vector_of_every_kind_round_trips_exactly() {
+    for value in one_vector_of_every_kind() {
+        let got = round_trip(&[(1, value.clone())]);
+        assert_eq!(got, vec![(1, value.clone())], "{value:?}");
+    }
+}
+
+/// A vector's record is its coordinate bytes behind a small head, not a
+/// JSON text: 128 `f32` coordinates fit in `512 + head`, where the
+/// tagged-JSON spelling (base64 text in a map) is larger, and the read is
+/// not a JSON parse.
+#[test]
+fn a_vector_record_holds_its_coordinate_bytes_not_json() {
+    let coords: Vec<f32> = (0..128).map(|i| i as f32 * 0.37 + 0.1).collect();
+    let value = Value::vector(VectorCoordKind::Float32, VectorCoords::from_f32(coords));
+    let bytes = encode_map(&[(1, value.clone())]);
+    let head_and_framing = 16;
+    assert!(
+        bytes.len() <= 128 * 4 + head_and_framing,
+        "record is {} bytes",
+        bytes.len()
+    );
+    let json = serde_json::to_vec(&value).unwrap();
+    assert!(
+        bytes.len() < json.len(),
+        "{} vs json {}",
+        bytes.len(),
+        json.len()
+    );
+    let view = RecordView::new(&bytes);
+    assert!(matches!(view.get(1), Some(ValueRef::Vector(_))));
+    assert!(!view.get(1).unwrap().is_point());
+}
+
+/// The body of the first vector's payload in a one-property record: the
+/// length-prefixed section after the property's tag.
+fn vector_body_of(value: &Value) -> Vec<u8> {
+    let bytes = encode_map(&[(1, value.clone())]);
+    let Some(ValueRef::Vector(body)) = RecordView::new(&bytes).get(1) else {
+        panic!("a vector reads as ValueRef::Vector");
+    };
+    body.to_vec()
+}
+
+#[test]
+fn a_corrupt_vector_body_is_a_typed_error_not_a_panic_or_a_wrong_value() {
+    let value = Value::vector(
+        VectorCoordKind::Float32,
+        VectorCoords::from_f32(vec![1.0, 2.0, 3.0]),
+    );
+    let good = vector_body_of(&value);
+    assert_eq!(vector::read_vector(&good).unwrap(), value);
+    assert_eq!(vector::vector_dim(&good).unwrap(), 3);
+
+    let mut bad_kind = good.clone();
+    bad_kind[0] = 200;
+    let mut bad_family = good.clone();
+    bad_family[1] = 200;
+    // The declared dimension (byte 2, a one-byte varint) disagrees with
+    // the coordinate bytes.
+    let mut bad_dim = good.clone();
+    bad_dim[2] = 4;
+    let truncated = good[..good.len() - 1].to_vec();
+    for (name, body) in [
+        ("kind", bad_kind),
+        ("family", bad_family),
+        ("dim", bad_dim),
+        ("truncated", truncated),
+        ("empty", Vec::new()),
+        ("head only", good[..1].to_vec()),
+        ("family code only", good[..2].to_vec()),
+        // Ends inside the dimension varint: a continuation bit, no next byte.
+        ("inside the varint", vec![good[0], good[1], 0x80]),
+        // Ten bytes whose last carries more than bit 63: the value would not
+        // fit a u64 and must not be accepted with its high bits dropped.
+        ("overlong varint", {
+            let mut b = vec![good[0], good[1]];
+            b.extend([0x80; 9]);
+            b.push(0x02);
+            b
+        }),
+        ("kind and family unpaired", {
+            let mut b = good.clone();
+            // FLOAT64's code under the F32 family.
+            b[0] = 7;
+            b
+        }),
+    ] {
+        assert!(vector::read_vector(&body).is_err(), "{name}");
+        assert!(vector::vector_dim(&body).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn a_vector_is_priced_from_its_dimension_as_the_key_it_decodes_to() {
+    use crate::group_key::GroupKey;
+    for value in one_vector_of_every_kind() {
+        let bytes = encode_map(&[(1, value.clone())]);
+        let priced = GroupKey::property_index_bytes(&RecordView::new(&bytes).get(1).unwrap());
+        let keyed = GroupKey::for_property_index(&value).map(|k| k.logical_bytes());
+        assert_eq!(priced, keyed, "{value:?}");
+    }
+}
+
+#[test]
+fn the_dimension_varint_accepts_the_largest_u64_and_nothing_wider() {
+    let mut max = vec![0xff; 9];
+    max.push(0x01);
+    max.push(7);
+    assert_eq!(vector::split_varint(&max), Some((u64::MAX, &[7u8][..])));
+    assert_eq!(vector::split_varint(&[0x05, 9]), Some((5, &[9u8][..])));
+    let mut over = vec![0x80; 9];
+    over.push(0x02);
+    assert_eq!(vector::split_varint(&over), None);
+    assert_eq!(vector::split_varint(&[0x80; 11]), None);
+    assert_eq!(vector::split_varint(&[]), None);
+}

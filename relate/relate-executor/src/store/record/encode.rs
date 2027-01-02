@@ -3,9 +3,10 @@
 use relate_core::{Error, Result, Value};
 
 use super::civil;
+use super::vector;
 use super::{
     width_code, COUNT_ESCAPE, TAG_BYTES, TAG_FALSE, TAG_FLOAT, TAG_INT, TAG_JSON, TAG_LIST,
-    TAG_MAP, TAG_NULL, TAG_STR, TAG_TEMPORAL, TAG_TRUE,
+    TAG_MAP, TAG_NULL, TAG_STR, TAG_TEMPORAL, TAG_TRUE, TAG_VECTOR,
 };
 use crate::adjacency::bitpack::zigzag;
 use crate::props::is_stored_property;
@@ -105,7 +106,14 @@ fn put_payload(out: &mut Vec<u8>, value: &Value) -> Result<u8> {
             put_body(out, map.len(), &body);
             TAG_MAP
         }
-        Value::Temporal(_) | Value::Point(_) | Value::Uuid(_) | Value::Vector { .. } => {
+        Value::Vector { coord, coords } => {
+            let mut body = Vec::new();
+            vector::put_vector(&mut body, *coord, coords);
+            put_varint(out, body.len() as u64);
+            out.extend_from_slice(&body);
+            TAG_VECTOR
+        }
+        Value::Temporal(_) | Value::Point(_) | Value::Uuid(_) => {
             let json = serde_json::to_vec(value)
                 .map_err(|e| Error::storage(format!("property value cannot be encoded: {e}")))?;
             // Admission refuses a value the stored form cannot carry

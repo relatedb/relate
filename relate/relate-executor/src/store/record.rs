@@ -13,8 +13,9 @@
 //! Payloads by tag: zigzag-varint integers, 8-byte little-endian floats,
 //! tag-only booleans, varint-length-prefixed UTF-8 strings, and
 //! length-prefixed nested list and map bodies whose elements carry their
-//! own tag. Temporal, point, uuid and vector values (a small share of
-//! stored properties) keep the tagged-JSON spelling the WAL and checkpoints
+//! own tag. Vector values keep their durable little-endian coordinate bytes behind a
+//! small head (`vector`), so a read is a bounded copy. Temporal, point and
+//! uuid values (a small share of stored properties) keep the tagged-JSON spelling the WAL and checkpoints
 //! already carry, as a length-prefixed blob. A string in the civil date or
 //! datetime grammar is stored as its fixed-width pack under its own tag and
 //! reads back as the identical string.
@@ -23,6 +24,7 @@ mod civil;
 mod encode;
 mod gather;
 mod slot_const;
+mod vector;
 mod view;
 
 #[cfg(test)]
@@ -60,6 +62,9 @@ const TAG_DATETIME_OFFSET: u8 = 11;
 const TAG_TEMPORAL: u8 = 12;
 /// A byte array (ADR-0915): a varint length, then the raw bytes.
 const TAG_BYTES: u8 = 13;
+/// A vector (ADR-0909): a length-prefixed body of kind code, family code,
+/// dimension and the raw little-endian coordinates (see `vector`).
+const TAG_VECTOR: u8 = 14;
 
 /// Width code (0, 1, 2 for `u8`, `u16`, `u32`) of the narrowest unsigned
 /// integer holding `max`.
