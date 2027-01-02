@@ -144,7 +144,6 @@ mod morsel_two_hop_intersect;
 mod morsel_zero_hop_kit;
 pub(crate) mod named_path;
 pub(crate) mod order_basis;
-pub(crate) mod ordered_distinct;
 pub(crate) mod ordered_source;
 pub(crate) mod parallel;
 mod parallel_budget;
@@ -881,9 +880,6 @@ mod graph_stats_tests;
 mod hub_join_gate_tests;
 #[cfg(test)]
 mod id_seek_tests;
-mod index_aggregates;
-#[cfg(test)]
-mod index_aggregates_tests;
 #[cfg(test)]
 mod integer_arg_tests;
 #[cfg(test)]

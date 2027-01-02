@@ -20,9 +20,11 @@
 use relate_ir::{rejects_null_property, Expr, NodePattern, OrderItem};
 use relate_names::{NamedToken, PropKeyId};
 
-use super::compile::{resolved_prop, schema_has_range_index, CompiledResiduals};
+use super::compile::{
+    build_ordered_window, resolved_prop, schema_has_range_index, CompiledResiduals,
+};
 use super::compile_in::{build_in_seek_arm, find_in_list, InSeekSpec};
-use super::plan::{MultiSeekBudget, OrderedWindow, PageBound, PhysicalExpr, PhysicalOp};
+use super::plan::{MultiSeekBudget, PageBound, PhysicalExpr, PhysicalOp};
 use crate::eval::bytecode::NodeBytecode;
 use crate::graph::{Extremum, SchemaSnapshot};
 
@@ -67,7 +69,6 @@ pub(super) fn compile_ordered_root(
             .iter()
             .any(|c| rejects_null_property(c, node_var, &key_token.0));
 
-    let window_conjuncts: Vec<Expr> = conjuncts.iter().map(|c| (*c).clone()).collect();
     let residual = CompiledResiduals::compile(node_var, &entries, &conjuncts, true)?;
 
     let label_box: Option<Box<str>> = label.map(Box::from);
@@ -101,13 +102,7 @@ pub(super) fn compile_ordered_root(
     } else {
         Extremum::Max
     };
-    let window = (!window_conjuncts.is_empty()).then(|| {
-        Box::new(OrderedWindow {
-            var: node_var.clone(),
-            key_name: key_token.0.clone(),
-            conjuncts: window_conjuncts.into_boxed_slice(),
-        })
-    });
+    let window = build_ordered_window(node_var, &key_token, &entries, &conjuncts);
     let ordered_arm = residual.apply(PhysicalOp::OrderedIndexScan {
         label: lbl.into(),
         key: key_text.as_str().into(),

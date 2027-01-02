@@ -105,24 +105,6 @@ pub(super) fn plain_match_pattern(clause: &Clause) -> Option<&PathPattern> {
     Some(pattern)
 }
 
-/// The `MATCH` half of a `[Match, Return]` statement, admitting an optional
-/// clause `WHERE` — every short-circuit recognizer starts here, so the
-/// two-clause shape and the single-pattern gate are spelled once; each caller
-/// applies its own pattern-level predicate (`needs_gpm` vs
-/// `has_compact_alternating_elements`).
-pub(super) fn match_return_pattern_with_where(
-    clauses: &[Clause],
-) -> Option<(&PathPattern, Option<&Expr>)> {
-    if clauses.len() != 2 {
-        return None;
-    }
-    let plain = clauses[0].plain_match_with_where()?;
-    let [pattern] = plain.patterns else {
-        return None;
-    };
-    Some((pattern, plain.where_clause))
-}
-
 /// The `MATCH` half of a plain `[Match, Return]` statement — every
 /// short-circuit recognizer starts here, so the two-clause shape and the
 /// pattern gate are spelled once: exactly two clauses, the first a plain
@@ -168,22 +150,6 @@ pub(super) fn match_row_preserving_return_pattern(clauses: &[Clause]) -> Option<
 /// inline WHERE). `None` for an anonymous node and every other shape.
 pub(super) fn whole_population_node_var(pattern: &PathPattern) -> Option<&SmallName> {
     Some(pattern.whole_population_node()?.variable)
-}
-
-/// The variable, label, and optional inline `WHERE` of a one-node,
-/// relationship-free compact pattern whose node has exactly one plain label
-/// and no inline properties. `None` for an anonymous node and every other shape.
-pub(super) fn single_label_node_with_where(
-    pattern: &PathPattern,
-) -> Option<(&SmallName, &SmallName, Option<&Expr>)> {
-    if !pattern.has_compact_alternating_elements() {
-        return None;
-    }
-    let ([node], true) = (&pattern.nodes[..], pattern.rels.is_empty()) else {
-        return None;
-    };
-    let label = single_plain_label(node)?;
-    Some((node.variable.as_ref()?, label, node.where_clause.as_ref()))
 }
 
 /// The one count-expression grammar's three states, named (ADR-0217: the

@@ -760,6 +760,10 @@ fn physical_profile_narrates_scan_seek_filter_limit_and_constant_project() {
     assert!(recs_seek[0].reads.node_reads <= 2);
     assert_eq!(recs_seek[0].served_by, vec![":User(id)".to_string()]);
     assert_eq!(
+        recs_seek[0].start,
+        Some(crate::metrics::WalkStart::seed_side_forward())
+    );
+    assert_eq!(
         (recs_seek[1].stage, recs_seek[1].part, recs_seek[1].clause),
         (1, 0, 1)
     );

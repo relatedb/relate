@@ -715,17 +715,23 @@ fn shapes_the_facet_read_does_not_prove_keep_the_scan() {
         "MATCH (n:LABEL) WHERE n.k IS NOT NULL AND n.j > 390 RETURN DISTINCT n.k AS v ORDER BY v LIMIT 5",
         "MATCH (n:LABEL) WHERE n.k > 10 AND n.j > 390 RETURN DISTINCT n.k AS v ORDER BY v LIMIT 5",
         "MATCH (n:LABEL) WHERE n.k IS NOT NULL AND n.j <> 3 RETURN DISTINCT n.k AS v ORDER BY v DESC LIMIT 5",
-        // Another item, another key, a `WITH`, or no page.
+        // Another item, another key, or a `WITH`.
         "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v, n.j AS j ORDER BY v, j LIMIT 5",
         "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v, v DESC LIMIT 5",
         "MATCH (n:LABEL) WHERE n.k IS NOT NULL WITH DISTINCT n.k AS v ORDER BY v LIMIT 5 RETURN v",
-        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v",
         "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k + 0 AS v ORDER BY v LIMIT 5",
         // Nulls are keys of an unguarded DISTINCT: the index posts none.
         "MATCH (n:LABEL) RETURN DISTINCT n.k AS v ORDER BY v LIMIT 51",
     ] {
         check(&mut c, template, Reads::Scan);
     }
+    // Under ADR-1083 S5/S7, unbounded ordered `DISTINCT n.k` is also served by
+    // `DistinctKeyScan` (one node read per distinct key instead of a full scan).
+    check(
+        &mut c,
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v",
+        Reads::AtMost(50),
+    );
     // The same shape without DISTINCT repeats each key.
     check(
         &mut c,

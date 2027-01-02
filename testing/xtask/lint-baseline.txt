@@ -10,7 +10,7 @@ relate/relate-core clippy::clone_on_ref_ptr 1
 relate/relate-executor clippy::clone_on_ref_ptr 15
 relate/relate-executor clippy::large_stack_arrays 2
 relate/relate-executor clippy::multiple_unsafe_ops_per_block 9
-relate/relate-executor clippy::redundant_type_annotations 3
+relate/relate-executor clippy::redundant_type_annotations 2
 relate/relate-executor clippy::struct_excessive_bools 5
 relate/relate-front clippy::struct_excessive_bools 1
 relate/relate-front clippy::undocumented_unsafe_blocks 1

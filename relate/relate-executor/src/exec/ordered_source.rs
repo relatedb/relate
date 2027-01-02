@@ -7,8 +7,7 @@ use std::collections::BTreeMap;
 
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{
-    is_key, rejects_null_property, where_cannot_fail_over_vars, BinaryOp, Expr, NodePattern,
-    PathPattern,
+    rejects_null_property, where_cannot_fail_over_vars, Expr, NodePattern, PathPattern,
 };
 use relate_names::{LabelId, NamedToken, PropKeyId, SmallName};
 
@@ -27,40 +26,11 @@ mod id_walk;
 
 pub(crate) use id_walk::{ordered_node_id_arm, NodeIdWalk};
 
-const SMALL_IN_LIST_CROSSOVER: usize = 32;
-
-fn is_small_range_in_list(expr: &Expr, params: &BTreeMap<String, Value>) -> bool {
-    match expr {
-        Expr::List(xs) => {
-            xs.len() <= SMALL_IN_LIST_CROSSOVER
-                && xs
-                    .iter()
-                    .all(|v| matches!(v, Expr::Int(_) | Expr::String(_)))
-        }
-        Expr::Parameter(name) => match params.get(name) {
-            Some(Value::List(xs)) => {
-                xs.len() <= SMALL_IN_LIST_CROSSOVER
-                    && xs
-                        .iter()
-                        .all(|v| matches!(v, Value::Int(_) | Value::String(_)))
-            }
-            _ => false,
-        },
-        Expr::RuntimeValue(Value::List(xs)) => {
-            xs.len() <= SMALL_IN_LIST_CROSSOVER
-                && xs
-                    .iter()
-                    .all(|v| matches!(v, Value::Int(_) | Value::String(_)))
-        }
-        _ => false,
-    }
-}
-
-/// True when an ordered walk (`OrderBasis::Property` or `OrderBasis::Id`)
-/// should decline in favor of a selective seek whose bounded candidate count
-/// fits within `cap`. Overlay safety and index eligibility live in
-/// [`Seek::cardinality_capped`] / [`ExecGraph`], and label names are
-/// materialized lazily only when a property seek is actually inspected.
+/// True when an ordered id walk (`OrderBasis::Id`) should decline in favor of
+/// a selective seek whose bounded candidate count fits within `cap`. Overlay
+/// safety and index eligibility live in [`Seek::cardinality_capped`] /
+/// [`ExecGraph`], and label names are materialized lazily only when a property
+/// seek is actually inspected.
 pub(super) fn ordered_walk_declines_to_seek(
     graph: &ExecGraph<'_>,
     np: &NodePattern,
@@ -71,7 +41,6 @@ pub(super) fn ordered_walk_declines_to_seek(
     cap: usize,
 ) -> bool {
     let var = basis.var();
-    let basis_key = basis_property_key(basis);
     let mut all: Vec<&Expr> = Vec::with_capacity(conjuncts.len() + 1);
     for c in conjuncts {
         super::pushdown::and_conjuncts(c, &mut all);
@@ -93,25 +62,9 @@ pub(super) fn ordered_walk_declines_to_seek(
         })
     };
     all.into_iter().any(|expr| {
-        if let Some(key) = basis_key {
-            let Expr::Binary {
-                op: BinaryOp::In,
-                left,
-                right,
-            } = expr
-            else {
-                return false;
-            };
-            if !is_key(left, var, key) || !is_small_range_in_list(right, params) {
-                return false;
-            }
-        }
         let Some(seek) = crate::pattern_walk::leaf_seek(var, expr, graph, row, params) else {
             return false;
         };
-        if basis_key.is_some() && !matches!(seek, crate::pattern_walk::Seek::Range(..)) {
-            return false;
-        }
         seek.cardinality_capped(graph, get_labels(), cap).is_some()
     })
 }
@@ -204,40 +157,8 @@ fn serves_ordered(
     .is_some()
 }
 
-/// Normalize a single folded property equality (`node.properties = {k: expr}`
-/// matching `key`) into an explicit `var.k = expr` conjunct and a node with
-/// both `properties` and `prop_keys` cleared together. Returns `None` when
-/// `node.properties` holds an unrelated or multi-entry map.
-pub(super) fn restore_folded_equality<'a>(
-    node: &'a NodePattern,
-    var: &SmallName,
-    key: &SmallName,
-    conjuncts: &mut Vec<Expr>,
-) -> Option<std::borrow::Cow<'a, NodePattern>> {
-    if node.properties.is_none() {
-        return Some(std::borrow::Cow::Borrowed(node));
-    }
-    let (_, prop_name, prop_expr) = node.single_label_single_prop()?;
-    if !key.with_str(|k| k == prop_name) {
-        return None;
-    }
-    conjuncts.push(Expr::Binary {
-        op: BinaryOp::Eq,
-        left: Box::new(Expr::property(Expr::Variable(var.clone()), key.clone())),
-        right: Box::new(prop_expr.clone()),
-    });
-    Some(std::borrow::Cow::Owned(NodePattern {
-        properties: None,
-        prop_keys: Vec::new(),
-        ..node.clone()
-    }))
-}
-
 /// `USING SCAN` on the node pattern: every arm that serves the page from an
-/// index (nearest, range, distinct key, nullable prefix) declines, so the
-/// hinted clause runs the label scan. The arms are reached from different
-/// entries (`ordered_start_source`, the distinct-key walk), so each consults
-/// this one fact.
+/// index (nearest, range) declines, so the hinted clause runs the label scan.
 fn scan_hint_denies_index_arm(np: &NodePattern) -> bool {
     np.force_scan
 }
@@ -247,7 +168,7 @@ pub(super) fn with_ordered_target<R>(
     np: &NodePattern,
     row: &Row,
     conjuncts: &[Expr],
-    params: &BTreeMap<String, Value>,
+    _params: &BTreeMap<String, Value>,
     basis: &OrderBasis,
     serve: impl FnOnce(&str, &str, Extremum) -> Option<R>,
 ) -> Option<R> {
@@ -255,7 +176,6 @@ pub(super) fn with_ordered_target<R>(
         var,
         key,
         direction,
-        ..
     } = basis
     else {
         return None;
@@ -282,20 +202,7 @@ pub(super) fn with_ordered_target<R>(
     if !graph.sees_exact_base_stats() {
         return None;
     }
-    label.with_str(|label| {
-        if ordered_walk_declines_to_seek(
-            graph,
-            np,
-            row,
-            conjuncts,
-            params,
-            basis,
-            SMALL_IN_LIST_CROSSOVER,
-        ) {
-            return None;
-        }
-        key.with_str(|key| serve(label, key, *direction))
-    })
+    label.with_str(|label| key.with_str(|key| serve(label, key, *direction)))
 }
 
 /// ADR-1010's off switch for the filtered nearest page:
@@ -466,157 +373,6 @@ pub(super) fn nearest_arm(
     }
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
-thread_local! {
-    static TEST_NULLABLE_FIRST_PAGE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// The diagnostic switch `RELATE_NULLABLE_FIRST_PAGE`: `off`, `0`, `false` or `no`
-/// disables serving nullable ascending first pages from range index buckets (ADR-1020).
-pub(crate) fn nullable_first_page_enabled() -> bool {
-    #[cfg(any(test, feature = "test-hooks"))]
-    if let Some(forced) = TEST_NULLABLE_FIRST_PAGE.with(|c| c.get()) {
-        return forced;
-    }
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        !crate::vector_config::off_spelling(
-            std::env::var("RELATE_NULLABLE_FIRST_PAGE").ok().as_deref(),
-        )
-    })
-}
-
-#[cfg(any(test, feature = "test-hooks"))]
-fn with_nullable_first_page_override<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
-    struct Reset(Option<bool>);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            TEST_NULLABLE_FIRST_PAGE.with(|c| c.set(self.0));
-        }
-    }
-    let prev = TEST_NULLABLE_FIRST_PAGE.with(|c| c.replace(Some(enabled)));
-    let _guard = Reset(prev);
-    f()
-}
-
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn with_nullable_first_page_disabled<R>(f: impl FnOnce() -> R) -> R {
-    with_nullable_first_page_override(false, f)
-}
-
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn with_nullable_first_page_enabled<R>(f: impl FnOnce() -> R) -> R {
-    with_nullable_first_page_override(true, f)
-}
-
-struct FirstPage<'a> {
-    label: &'a SmallName,
-    key: &'a SmallName,
-    limit: usize,
-}
-
-fn first_page_plan<'a>(
-    graph: &ExecGraph<'_>,
-    node: &'a NodePattern,
-    row: &Row,
-    where_clause: Option<&Expr>,
-    params: &BTreeMap<String, Value>,
-    basis: &'a OrderBasis,
-) -> Option<FirstPage<'a>> {
-    if !nullable_first_page_enabled() || where_clause.is_some() || node.where_clause.is_some() {
-        return None;
-    }
-    let OrderBasis::Property {
-        var,
-        key,
-        direction: Extremum::Min,
-        first_page: Some(limit),
-    } = basis
-    else {
-        return None;
-    };
-    let [(label, _)] = node.labels.as_slice() else {
-        return None;
-    };
-    let n = resolve_page_bounds(graph, params, None, Some(limit))
-        .ok()
-        .and_then(|p| p.window())
-        .filter(|n| n.get() <= 256)?;
-    if scan_hint_denies_index_arm(node)
-        || graph.has_property_defaults()
-        || !id_walk::id_walk_eligible(graph, node, row, var)
-    {
-        return None;
-    }
-    let is_posted = label.with_str(|label| {
-        key.with_str(|key| graph.base().ordered_posted_pair(label, key).is_some())
-    });
-    if !is_posted {
-        return None;
-    }
-    Some(FirstPage {
-        label,
-        key,
-        limit: n.get(),
-    })
-}
-
-fn serves_nullable_first_page(
-    graph: &ExecGraph<'_>,
-    node: &NodePattern,
-    row: &Row,
-    where_clause: Option<&Expr>,
-    params: &BTreeMap<String, Value>,
-    basis: &OrderBasis,
-) -> bool {
-    first_page_plan(graph, node, row, where_clause, params, basis).is_some()
-}
-
-// Ascending nulls follow all posted values. Collect complete buckets
-// through the cutoff before offering anything to the sink: a short
-// prefix must decline so that the scan can still supply missing values.
-fn nullable_prefix(
-    params: &BTreeMap<String, Value>,
-    graph: &ExecGraph<'_>,
-    np: &NodePattern,
-    row: &Row,
-    basis: &OrderBasis,
-) -> Result<Option<Vec<NodeId>>> {
-    let Some(plan) = first_page_plan(graph, np, row, None, params, basis) else {
-        return Ok(None);
-    };
-    let epoch = graph.base().write_epoch_snapshot();
-    let Some(mut walk) = plan.label.with_str(|label| {
-        plan.key.with_str(|key| {
-            graph.base().ordered_posted_walk_from(
-                label,
-                key,
-                Extremum::Min,
-                graph.snapshot_ts(),
-                OrderedWalkStart::Open,
-            )
-        })
-    }) else {
-        return Ok(None);
-    };
-    let mut ids = Vec::with_capacity(plan.limit);
-    while ids.len() < plan.limit {
-        graph.cancel_tick()?;
-        let need = plan.limit - ids.len();
-        let Some(bucket) = graph
-            .base()
-            .next_ordered_chunk_at(&mut walk, need)
-            .into_next()?
-        else {
-            return Ok(None);
-        };
-        let take = bucket.len().min(need);
-        ids.extend_from_slice(&bucket[..take]);
-        crate::ctx::count_node_reads(take as u64);
-    }
-    Ok(graph.exact_degree_still_valid(epoch).then_some(ids))
-}
-
 /// The ordered arms of the start-node funnel, in preference order: the
 /// POINT index's nearest walk, the range index's ordered property walk, the
 /// id-ordered node walk. `None` when the window's basis has no arm that
@@ -636,13 +392,6 @@ pub(crate) fn ordered_start_source(
     if let OrderBasis::Nearest { .. } = basis {
         let ids = crate::ctx::phase_seek(|| Ok(nearest_arm(graph, np, row, params, basis)))?;
         return Ok(ids.map(StartSource::Ids));
-    }
-    if residual.conjuncts.is_empty() {
-        if let Some(ids) =
-            crate::ctx::phase_seek(|| nullable_prefix(params, graph, np, row, basis))?
-        {
-            return Ok(Some(StartSource::Ids(ids)));
-        }
     }
     if let Some(walk) = ordered_arm(graph, np, row, residual.conjuncts, params, basis) {
         return Ok(Some(StartSource::Walk(walk)));
@@ -741,35 +490,7 @@ pub(crate) fn is_ordered_node_scan(
         OrderBasis::Nearest { .. } => nearest_target(graph, node, row, params, &basis).is_some(),
         OrderBasis::Property { .. } => {
             let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
-            serves_nullable_first_page(graph, node, row, where_clause, params, &basis)
-                || serves_ordered(graph, node, row, &conjuncts, params, &basis)
+            serves_ordered(graph, node, row, &conjuncts, params, &basis)
         }
     }
-}
-
-/// Whether `try_fold_morsel_agg` should yield an unfiltered single-node
-/// `min(id(n))` / `max(id(n))` to the streaming `MatchFold` + `NodeIdWalk`
-/// path so it stops at the first visible ID instead of scanning the label.
-pub(crate) fn yields_to_node_id_extremum(
-    graph: &ExecGraph<'_>,
-    rows: &[Row],
-    patterns: &[PathPattern],
-    where_clause: Option<&Expr>,
-    params: &BTreeMap<String, Value>,
-    items: &[relate_ir::Projection],
-) -> bool {
-    if where_clause.is_some() || rows.len() > 1 || !graph.sees_exact_base_stats() {
-        return false;
-    }
-    let Some(OrderBasis::Id { var, .. }) = super::order_basis::single_id_extremum(items) else {
-        return false;
-    };
-    if !is_bare_node_scan_of(patterns, where_clause, &var, params) {
-        return false;
-    }
-    let node = &patterns[0].nodes[0];
-    node.where_clause.is_none()
-        && rows
-            .first()
-            .is_none_or(|row| id_walk::id_walk_eligible(graph, node, row, &var))
 }

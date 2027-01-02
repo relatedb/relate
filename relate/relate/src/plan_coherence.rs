@@ -130,20 +130,12 @@ pub(crate) struct PlanCoherence {
 pub(crate) struct AdmittedPlan {
     pub(crate) logical: Arc<LogicalPlan>,
     pub(crate) coherence: PlanCoherence,
-    /// ADR-0914: the opt-in cached physical execution plan; `None` when
-    /// feature is disabled or when the plan shape is not physically lowered.
+    /// ADR-0914 / ADR-1083: the physical execution plan; `None` when the plan
+    /// shape is not physically lowered.
     pub(crate) physical: Option<Arc<relate_executor::PhysicalPlan>>,
 }
 
 impl AdmittedPlan {
-    pub(crate) fn new(logical: Arc<LogicalPlan>, coherence: PlanCoherence) -> Self {
-        Self {
-            logical,
-            coherence,
-            physical: None,
-        }
-    }
-
     pub(crate) fn with_physical(
         logical: Arc<LogicalPlan>,
         coherence: PlanCoherence,

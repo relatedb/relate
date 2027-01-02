@@ -444,7 +444,7 @@ impl Connection {
     /// ADR-0700, ADR-0712), under the caller's publication read guard.
     /// Compile a cached [`relate_executor::PhysicalPlan`] against the current
     /// committed schema snapshot for the fresh-compile and re-plan paths.
-    fn compile_physical(
+    pub(crate) fn compile_physical(
         &self,
         read: &crate::shared::ReadGuard<'_>,
         plan: &relate_planner::LogicalPlan,

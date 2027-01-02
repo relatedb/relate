@@ -17,7 +17,6 @@ use common::plan::{plan, tree_metric};
 use common::rows::{first_column, first_column_ints, index_read_count, run, run_with_params};
 use common::values::{int, params};
 use relate::Value;
-use relate_executor::{with_nullable_first_page_disabled, with_nullable_first_page_enabled};
 use relate_test_support::rng::Rng;
 
 fn reads_with_params(
@@ -78,22 +77,22 @@ fn profile_plan_shape_ascending_first_page() {
         vec![Value::Null, Value::Int(4096)]
     );
 
-    // 4. SKIP control: SKIP 1 LIMIT 2 stays on full scan.
+    // 4. SKIP 1 LIMIT 2: lazy Concat[OrderedIndexScan, null_arm] serves it in <= 3 reads (ADR-1083).
     let q_skip = "MATCH (n:N) RETURN n.k ORDER BY n.k SKIP 1 LIMIT 2";
     let read_skip = reads(&mut c, q_skip);
     assert!(
-        read_skip >= 4096,
-        "expected full scan (>= 4096 reads) for SKIP, got {read_skip}"
+        read_skip <= 3,
+        "expected <= 3 reads for SKIP 1 LIMIT 2 via OrderedIndexScan, got {read_skip}"
     );
     let rows_skip = run(&mut c, q_skip);
     assert_eq!(first_column_ints(&rows_skip), vec![2, 3]);
 
-    // 5. DISTINCT control without IS NOT NULL: stays on full scan.
+    // 5. DISTINCT without IS NOT NULL: lazy Concat[DistinctKeyScan, null_arm] serves it in <= 2 reads (ADR-1083 S5).
     let q_dist = "MATCH (n:N) RETURN DISTINCT n.k ORDER BY n.k LIMIT 2";
     let read_dist = reads(&mut c, q_dist);
     assert!(
-        read_dist >= 4096,
-        "expected full scan for unguarded DISTINCT, got {read_dist}"
+        read_dist <= 2,
+        "expected <= 2 reads for DISTINCT LIMIT 2 via DistinctKeyScan, got {read_dist}"
     );
     let rows_dist = run(&mut c, q_dist);
     assert_eq!(first_column_ints(&rows_dist), vec![1, 2]);
@@ -212,13 +211,16 @@ fn adr_1010_differential_on_off_parity() {
 
         for limit in 1..=8 {
             let query = format!("MATCH (n:{label}) RETURN n.k ORDER BY n.k LIMIT {limit}");
+            let scan_query = format!(
+                "MATCH (n:{label}) USING SCAN n:{label} RETURN n.k ORDER BY n.k LIMIT {limit}"
+            );
 
-            let rows_on = with_nullable_first_page_enabled(|| run(&mut c, &query)).rows;
-            let rows_off = with_nullable_first_page_disabled(|| run(&mut c, &query)).rows;
+            let rows_on = run(&mut c, &query).rows;
+            let rows_off = run(&mut c, &scan_query).rows;
 
             assert_eq!(
                 rows_on, rows_off,
-                "differential mismatch on iteration {iteration} with limit {limit}: ON != OFF"
+                "differential mismatch on iteration {iteration} with limit {limit}: index != USING SCAN"
             );
         }
     }

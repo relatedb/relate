@@ -103,3 +103,9 @@ retires this ladder entry.
   `WITH` window, expression keys, mixed-family columns, transactions holding
   writes, `OPTIONAL MATCH`, multiple patterns. A residual predicate that is a
   function of the key alone is the first extension.
+
+## Later references
+
+[ADR-1083](./1083-ordered-index-access-through-planner-chosen-physical-operators.md)
+retires the `exec/ordered_distinct.rs` dispatch rung in favor of the
+planner-chosen `PhysicalOp::DistinctKeyScan` physical operator.

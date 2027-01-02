@@ -65,3 +65,10 @@ Differential tests generate random datasets with varying cardinalities, null rat
 - Low-cardinality `count(DISTINCT n.p)` over indexed properties completes in time proportional to the number of distinct values rather than total labeled nodes.
 - High-cardinality datasets (`keys > total / 4`), mixed property types, floats, and views with in-flight transactions or property defaults decline cleanly to the general scan path with zero wrong answers.
 - The diagnostic switch `RELATE_INDEX_DISTINCT_COUNT` allows instant rollback to the general path in production if needed.
+
+## Later references
+
+[ADR-1083](./1083-ordered-index-access-through-planner-chosen-physical-operators.md)
+retires `exec/index_aggregates.rs` (including the `RELATE_INDEX_DISTINCT_COUNT`
+switch and the 1-in-4 cardinality ratio gate) in favor of the planner-chosen
+`PhysicalOp::IndexFolds` and `PhysicalOp::DistinctKeyScan` physical operators.
