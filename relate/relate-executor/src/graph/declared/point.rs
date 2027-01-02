@@ -207,7 +207,7 @@ pub(crate) fn point_insert(
 #[path = "point_nearest.rs"]
 mod nearest;
 
-pub(crate) use nearest::MAX_K as NEAREST_MAX_K;
+pub(crate) use nearest::{NearestOutcome, NearestRequest};
 
 struct TreeSeek<'a> {
     tree: &'a RTree<PointLeaf>,

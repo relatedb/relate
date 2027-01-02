@@ -85,6 +85,7 @@ pub(super) fn any_op(op: &PhysicalOp, pred: &impl Fn(&PhysicalOp) -> bool) -> bo
         | PhysicalOp::DistinctKeyScan { .. }
         | PhysicalOp::IndexFolds { .. }
         | PhysicalOp::IndexGroupCount { .. }
+        | PhysicalOp::PointNearestScan { .. }
         | PhysicalOp::ConstantProject { .. } => false,
         PhysicalOp::Filter { input, .. }
         | PhysicalOp::FilterExpr { input, .. }

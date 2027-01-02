@@ -223,7 +223,7 @@ pub(crate) struct OrderedWindow {
 }
 
 impl OrderedWindow {
-    fn estimated_bytes(&self) -> usize {
+    pub(crate) fn estimated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.var.with_str(str::len)
             + self.key_name.with_str(str::len)
@@ -391,6 +391,18 @@ pub(crate) struct GroupOrderCol {
     pub(crate) ascending: bool,
 }
 
+/// The second key of a nearest page's `ORDER BY`, when the first key is the
+/// distance: every row at one distance ties, and this key — and then the
+/// ascending node id — decides their order, the same key the interpreter's
+/// window sorts by (`cmp_sort_keys`' index fallback is the id-ordered scan).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum NearestTie {
+    /// `id(n)`, or no second key at all: ascending node id.
+    NodeId,
+    /// A direct property of the scanned node (`ORDER BY d, n.k`).
+    Prop(NamedToken<PropKeyId>),
+}
+
 /// Composable physical execution operators over fixed integer slot frames.
 #[derive(Debug)]
 pub(crate) enum PhysicalOp {
@@ -401,6 +413,22 @@ pub(crate) enum PhysicalOp {
         label: Box<str>,
         key: Box<str>,
         lookup: LookupKey,
+        out_slot: u16,
+    },
+    /// The POINT index's R*-tree walked best-first: nodes stream in increasing
+    /// distance, ties ordered by [`NearestTie`] then node id (ADR-1085). The
+    /// origin is a row-invariant expression resolved at open; the walk serves
+    /// only the exact latest snapshot and a page of real distances, and
+    /// declines the statement to the interpreter otherwise.
+    PointNearestScan {
+        label: Box<str>,
+        key: Box<str>,
+        origin: Box<relate_ir::Expr>,
+        tie: NearestTie,
+        /// The single-property equality the clause also carries, when it has
+        /// one: a selective equality is a cheaper access path than the walk,
+        /// so at open the two are priced.
+        seek_hint: Option<(Box<str>, LookupKey)>,
         out_slot: u16,
     },
     /// Declared RANGE index membership seek (`n.k IN [v1, v2, ...]` or
@@ -694,9 +722,10 @@ impl PhysicalOp {
                 budget,
                 ..
             } => budget.admits(view, params, label, key, lookup),
-            Self::ConstantProject { .. } | Self::NodeIndexSeek { .. } | Self::NodeScan { .. } => {
-                true
-            }
+            Self::ConstantProject { .. }
+            | Self::NodeIndexSeek { .. }
+            | Self::NodeScan { .. }
+            | Self::PointNearestScan { .. } => true,
         }
     }
 
@@ -731,133 +760,12 @@ impl PhysicalOp {
                         root: self,
                         fallback: fallback_arm,
                         walks: RefCell::new(walks),
+                        state: PhysicalState::default(),
                         #[cfg(test)]
                         used_fallback: _used_fallback,
                     })
             }
         }
-    }
-
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + match self {
-                Self::ConstantProject { items } => {
-                    items.iter().map(|it| it.estimated_bytes()).sum::<usize>()
-                        + items.len() * std::mem::size_of::<PhysicalExpr>()
-                }
-                Self::NodeIndexSeek {
-                    label, key, lookup, ..
-                } => label.len() + key.len() + lookup.estimated_bytes(),
-                Self::NodeIndexMultiSeek {
-                    label,
-                    key,
-                    lookup,
-                    budget,
-                    ..
-                } => label.len() + key.len() + lookup.estimated_bytes() + budget.estimated_bytes(),
-                Self::NodeScan { label, .. } => label.as_ref().map_or(0, |l| l.len()),
-                Self::Filter {
-                    input, predicate, ..
-                } => input.estimated_bytes() + predicate.estimated_bytes(),
-                Self::Project { input, items, .. } => {
-                    input.estimated_bytes()
-                        + items.iter().map(|it| it.estimated_bytes()).sum::<usize>()
-                        + items.len() * std::mem::size_of::<PhysicalExpr>()
-                }
-                Self::Limit {
-                    input, skip, limit, ..
-                } => {
-                    input.estimated_bytes()
-                        + skip.estimated_bytes()
-                        + limit.as_ref().map_or(0, PageBound::estimated_bytes)
-                }
-                Self::OrderedIndexScan {
-                    label, key, window, ..
-                }
-                | Self::DistinctKeyScan {
-                    label, key, window, ..
-                } => {
-                    label.len()
-                        + key.len()
-                        + window.as_deref().map_or(0, OrderedWindow::estimated_bytes)
-                }
-                Self::Distinct { input, key, .. } => {
-                    input.estimated_bytes() + key.0.with_str(str::len)
-                }
-                Self::Concat { arms } => arms
-                    .iter()
-                    .map(|arm| arm.estimated_bytes() + std::mem::size_of::<PhysicalOp>())
-                    .sum::<usize>(),
-                Self::FilterExpr {
-                    input, bindings, ..
-                } => {
-                    input.estimated_bytes()
-                        + bindings
-                            .iter()
-                            .map(|(b, _)| b.len() + std::mem::size_of::<(Box<str>, u16)>())
-                            .sum::<usize>()
-                }
-                Self::TopK {
-                    input,
-                    key,
-                    skip,
-                    limit,
-                    ..
-                } => {
-                    input.estimated_bytes()
-                        + key.0.with_str(str::len)
-                        + skip.estimated_bytes()
-                        + limit.as_ref().map_or(0, PageBound::estimated_bytes)
-                }
-                Self::ChooseAccess {
-                    preferred,
-                    fallback,
-                } => preferred.estimated_bytes() + fallback.estimated_bytes(),
-                Self::SlotLimit { input, .. } => input.estimated_bytes(),
-                Self::Aggregate { input, aggs, .. } => {
-                    input.estimated_bytes()
-                        + aggs.iter().map(PhysicalAgg::estimated_bytes).sum::<usize>()
-                }
-                Self::IndexFolds {
-                    label,
-                    key,
-                    folds,
-                    window,
-                } => {
-                    label.len()
-                        + key.len()
-                        + folds.len() * std::mem::size_of::<crate::graph::PropFold>()
-                        + window.as_deref().map_or(0, OrderedWindow::estimated_bytes)
-                }
-                Self::IndexGroupCount {
-                    label,
-                    key,
-                    order,
-                    skip,
-                    limit,
-                    ..
-                } => {
-                    label.len()
-                        + key.len()
-                        + order.len() * std::mem::size_of::<GroupOrderCol>()
-                        + skip.estimated_bytes()
-                        + limit.as_ref().map_or(0, PageBound::estimated_bytes)
-                }
-                Self::GroupCount {
-                    input,
-                    key,
-                    order,
-                    skip,
-                    limit,
-                    ..
-                } => {
-                    input.estimated_bytes()
-                        + key.0.with_str(str::len)
-                        + order.len() * std::mem::size_of::<GroupOrderCol>()
-                        + skip.estimated_bytes()
-                        + limit.as_ref().map_or(0, PageBound::estimated_bytes)
-                }
-            }
     }
 }
 
@@ -868,13 +776,39 @@ pub(crate) struct OpenedWalks<'a> {
     root: &'a PhysicalOp,
     fallback: Option<&'a PhysicalOp>,
     walks: RefCell<Vec<Option<OrderedPostedWalk>>>,
+    /// Per-statement operator state: whether a streaming operator declined
+    /// mid-run (a nearest walk short of its page), and the outer `Limit`'s
+    /// page (`SKIP + LIMIT`), resolved once at open (ADR-1085).
+    state: PhysicalState,
     #[cfg(test)]
     used_fallback: bool,
+}
+
+/// The running physical plan's mutable facts, one per statement.
+#[derive(Default)]
+pub(crate) struct PhysicalState {
+    declined: std::cell::Cell<bool>,
+    page: Option<usize>,
 }
 
 impl<'a> OpenedWalks<'a> {
     pub(crate) fn root(&self) -> &'a PhysicalOp {
         self.root
+    }
+
+    /// The outer `Limit`'s page, resolved at open; `None` without one.
+    pub(crate) fn page(&self) -> Option<usize> {
+        self.state.page
+    }
+
+    /// Mark the plan declined: the interpreter answers the statement.
+    pub(crate) fn decline(&self) {
+        self.state.declined.set(true);
+    }
+
+    /// Whether a streaming operator declined mid-run.
+    pub(crate) fn declined(&self) -> bool {
+        self.state.declined.get()
     }
 
     pub(crate) fn fallback(&self) -> Option<&'a PhysicalOp> {
@@ -963,7 +897,70 @@ impl PhysicalPlan {
         if self.open_guard.as_ref().is_some_and(|g| !g.holds(params)) {
             return None;
         }
-        self.root.open(view, params)
+        let mut opened = self.root.open(view, params)?;
+        opened.state.page = self.page_window(params).ok().flatten();
+        Some(opened)
+    }
+
+    /// Whether the plan's operator tree walks the POINT index (ADR-1085):
+    /// execution materializes such a plan, because the walk may decline after
+    /// emitting a correct prefix. The admission layer reads it to keep an
+    /// uncached statement's physical plan for a nearest walk only, until
+    /// uniform uncached admission lands.
+    pub fn has_point_nearest(&self) -> bool {
+        fn any(op: &PhysicalOp) -> bool {
+            match op {
+                PhysicalOp::PointNearestScan { .. } => true,
+                PhysicalOp::ConstantProject { .. }
+                | PhysicalOp::NodeIndexSeek { .. }
+                | PhysicalOp::NodeIndexMultiSeek { .. }
+                | PhysicalOp::NodeScan { .. }
+                | PhysicalOp::OrderedIndexScan { .. }
+                | PhysicalOp::IndexFolds { .. }
+                | PhysicalOp::IndexGroupCount { .. }
+                | PhysicalOp::DistinctKeyScan { .. } => false,
+                PhysicalOp::Filter { input, .. }
+                | PhysicalOp::FilterExpr { input, .. }
+                | PhysicalOp::Project { input, .. }
+                | PhysicalOp::Limit { input, .. }
+                | PhysicalOp::SlotLimit { input, .. }
+                | PhysicalOp::TopK { input, .. }
+                | PhysicalOp::Aggregate { input, .. }
+                | PhysicalOp::GroupCount { input, .. }
+                | PhysicalOp::Distinct { input, .. } => any(input),
+                PhysicalOp::Concat { arms } => arms.iter().any(any),
+                PhysicalOp::ChooseAccess {
+                    preferred,
+                    fallback,
+                } => any(preferred) || any(fallback),
+            }
+        }
+        any(&self.root)
+    }
+
+    /// The page an outer `Limit` states (`SKIP + LIMIT`), resolved at open —
+    /// the size a nearest page may need, priced against an equality seek.
+    /// `None` when the plan's root carries no `LIMIT`.
+    pub(crate) fn page_window(&self, params: &BTreeMap<String, Value>) -> Result<Option<usize>> {
+        let mut op = &self.root;
+        loop {
+            match op {
+                PhysicalOp::ChooseAccess { preferred, .. } => op = preferred,
+                PhysicalOp::Limit { skip, limit, .. } => {
+                    let Some(limit) = limit else {
+                        return Ok(None);
+                    };
+                    return Ok(Some(
+                        skip.resolve(params)?.saturating_add(limit.resolve(params)?),
+                    ));
+                }
+                PhysicalOp::Project { input, .. }
+                | PhysicalOp::Filter { input, .. }
+                | PhysicalOp::FilterExpr { input, .. }
+                | PhysicalOp::SlotLimit { input, .. } => op = input,
+                _ => return Ok(None),
+            }
+        }
     }
 
     pub fn estimated_bytes(&self) -> usize {

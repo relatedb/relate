@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use relate_core::{Error, Result, Value};
 
+use super::exec_nearest::stream_point_nearest;
 use super::plan::{row_from_slots, OpenedWalks, PhysicalOp, PhysicalPlan, SlotValue};
 use crate::consumer::{BatchFlow, SinkStep, StreamSink, BATCH_ROWS};
 use crate::ctx::ExecCtx;
@@ -21,14 +22,16 @@ pub(crate) enum PhysicalTerminal<'a, 'b> {
 }
 
 /// Execute a read-only physical plan over `view` (inside the caller's
-/// `begin_statement_entry` / `finish_statement` boundary).
+/// `begin_statement_entry` / `finish_statement` boundary). `None` means the
+/// plan declined at execution (a nearest walk its view or page cannot serve)
+/// and the caller runs the interpreter from the same entry and snapshot.
 pub(crate) fn execute_physical_read(
     view: &ExecGraph<'_>,
     plan: &PhysicalPlan,
     walks: &OpenedWalks<'_>,
     params: &BTreeMap<String, Value>,
     terminal: PhysicalTerminal<'_, '_>,
-) -> Result<QueryResult> {
+) -> Result<Option<QueryResult>> {
     debug_assert!(view.has_no_pending_writes());
     for name in plan.pattern_prop_params.iter() {
         let val = params
@@ -36,6 +39,15 @@ pub(crate) fn execute_physical_read(
             .ok_or_else(|| Error::parameters_missing([name.as_ref()]))?;
         crate::props::check_property_value(val)?;
     }
+
+    // A nearest plan always answers materialized: the walk may decline after
+    // emitting a correct prefix, and only an undelivered result can be
+    // re-answered by the interpreter (a streaming terminal may already have
+    // handed batches to its consumer).
+    let terminal = match terminal {
+        PhysicalTerminal::Stream(_) if plan.has_point_nearest() => PhysicalTerminal::Materialize,
+        other => other,
+    };
 
     match terminal {
         PhysicalTerminal::Stream(sink) => {
@@ -69,6 +81,9 @@ pub(crate) fn execute_physical_read(
                 &mut on_row,
                 &mut matched_rows,
             )?;
+            if walks.declined() {
+                return Ok(None);
+            }
             if !columns_sent {
                 sink.columns(&plan.columns)?;
             }
@@ -79,11 +94,11 @@ pub(crate) fn execute_physical_read(
                     return Err(Error::cancelled());
                 }
             }
-            Ok(QueryResult::new(
+            Ok(Some(QueryResult::new(
                 plan.columns.to_vec(),
                 Vec::new(),
                 QueryStats::default(),
-            ))
+            )))
         }
         PhysicalTerminal::Materialize | PhysicalTerminal::Profile(_) => {
             let profiling = match terminal {
@@ -109,16 +124,27 @@ pub(crate) fn execute_physical_read(
                 &mut on_row,
                 &mut matched_rows,
             )?;
+            if walks.declined() {
+                // No metrics were recorded: the tick drops without reporting,
+                // so the interpreter's own narration is the statement's only.
+                return Ok(None);
+            }
             if let Some((site, tick)) = profiling {
-                tick.record_folded_values(Some(matched_rows), plan.return_clause, &rows);
+                tick.record_folded_values(
+                    Some(matched_rows),
+                    plan.return_clause,
+                    (plan.return_clause > 0)
+                        .then(crate::exec::ladder_facts::LadderFacts::physical_batch_chain),
+                    &rows,
+                );
                 site.sink
                     .record_statement_memos(view.construct_memo_record());
             }
-            Ok(QueryResult::new(
+            Ok(Some(QueryResult::new(
                 plan.columns.to_vec(),
                 rows,
                 QueryStats::default(),
-            ))
+            )))
         }
     }
 }
@@ -421,6 +447,26 @@ pub(super) fn emit_slots(
             };
             emit_slots(input, view, walks, params, frame, &mut on_inner)
         }
+        PhysicalOp::PointNearestScan {
+            label,
+            key,
+            origin,
+            tie,
+            seek_hint,
+            out_slot,
+        } => stream_point_nearest(
+            view,
+            walks,
+            label,
+            key,
+            origin,
+            tie,
+            seek_hint.as_ref(),
+            *out_slot,
+            params,
+            frame,
+            on_slot,
+        ),
         PhysicalOp::TopK {
             input,
             slot,

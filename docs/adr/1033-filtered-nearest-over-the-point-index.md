@@ -120,3 +120,12 @@ nearest match.
   folded boolean equality", recorded as a Later references note there.
 - The switch dies with the arm when a general ordered-filter operator
   supersedes it.
+
+## Later references
+
+Superseded by
+[ADR-1085](./1085-point-nearest-scan-physical-operator.md): the filtered page
+is the general operator's `Filter` above the streaming walk, so the boolean
+equality's budget, its fourfold widening loop, its admissible projection list
+and the `RELATE_POINT_FILTERED_NEAREST` switch are deleted with the arm. The
+answers this ADR fixed are the operator's differential cases.

@@ -127,7 +127,8 @@ pub(super) fn stats_short_circuit_profiled(
         return Ok(None);
     };
     if let Some(tick) = tick {
-        tick.record_folded_values(None, clauses.len().saturating_sub(1), &result.rows);
+        // The short-circuit runs no `MATCH`: no batch-chain fact is recorded.
+        tick.record_folded_values(None, clauses.len().saturating_sub(1), None, &result.rows);
     }
     Ok(Some(result))
 }

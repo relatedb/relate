@@ -86,63 +86,72 @@ fn execute_read_inner(
     let mut stream = sink.filter(|_| admission.request.plan_metrics.is_none());
     // The open-time decision (ADR-1083): a cached physical plan whose ordered
     // index read cannot open on this view declines to the interpreter before
-    // any column or row flows.
+    // any column or row flows. A plan may also decline at execution (a
+    // nearest walk its exact view or page cannot serve); `None` then runs the
+    // interpreter below, from the same entry and the same snapshot.
     let physical = admission
         .request
         .physical
         .and_then(|phys| phys.open(&view, params).map(|walks| (phys, walks)));
-    let mut result = if let Some((phys, walks)) = physical {
-        let terminal = match (stream.as_deref_mut(), admission.request.plan_metrics) {
-            (Some(s), _) => crate::physical::PhysicalTerminal::Stream(s),
-            (None, Some(m)) => crate::physical::PhysicalTerminal::Profile(m),
-            (None, None) => crate::physical::PhysicalTerminal::Materialize,
-        };
-        crate::physical::execute_physical_read(&view, phys, &walks, params, terminal)?
-    } else {
-        let run_part = |part_clauses: &[Clause],
-                        part_seeds: Vec<Row>,
-                        part_scope: Option<&ExecScope>,
-                        site: Option<PlanMetricsSite<'_>>,
-                        strategies: PartStrategies<'_>| {
-            execute_part_read_seeded(
-                &view,
-                part_clauses,
-                params,
-                part_seeds,
-                entry.ctx,
-                site,
-                part_scope,
-                Some(strategies),
-            )
-        };
-        // The one terminal-walk seam: the streamed entry answers only when a
-        // consumer is attached and the plan's shape streams (its seed row is
-        // a copy — the walk's arm owns the entry's root); every other
-        // combination runs the stage walk once, here.
-        let streamed = match stream.as_deref_mut() {
-            Some(sink) => match streamable_part(plan)? {
-                Some(part) => Some(execute_part_read_streamed(
+    let physical_result = match physical {
+        Some((phys, walks)) => {
+            let terminal = match (stream.as_deref_mut(), admission.request.plan_metrics) {
+                (Some(s), _) => crate::physical::PhysicalTerminal::Stream(s),
+                (None, Some(m)) => crate::physical::PhysicalTerminal::Profile(m),
+                (None, None) => crate::physical::PhysicalTerminal::Materialize,
+            };
+            crate::physical::execute_physical_read(&view, phys, &walks, params, terminal)?
+        }
+        None => None,
+    };
+    let mut result = match physical_result {
+        Some(result) => result,
+        None => {
+            let run_part = |part_clauses: &[Clause],
+                            part_seeds: Vec<Row>,
+                            part_scope: Option<&ExecScope>,
+                            site: Option<PlanMetricsSite<'_>>,
+                            strategies: PartStrategies<'_>| {
+                execute_part_read_seeded(
                     &view,
-                    part,
+                    part_clauses,
                     params,
-                    vec![entry.root.clone()],
+                    part_seeds,
                     entry.ctx,
-                    sink,
-                )?),
+                    site,
+                    part_scope,
+                    Some(strategies),
+                )
+            };
+            // The one terminal-walk seam: the streamed entry answers only when a
+            // consumer is attached and the plan's shape streams (its seed row is
+            // a copy — the walk's arm owns the entry's root); every other
+            // combination runs the stage walk once, here.
+            let streamed = match stream.as_deref_mut() {
+                Some(sink) => match streamable_part(plan)? {
+                    Some(part) => Some(execute_part_read_streamed(
+                        &view,
+                        part,
+                        params,
+                        vec![entry.root.clone()],
+                        entry.ctx,
+                        sink,
+                    )?),
+                    None => None,
+                },
                 None => None,
-            },
-            None => None,
-        };
-        match streamed {
-            Some(streamed) => streamed,
-            None => walk_statement(
-                &view,
-                plan,
-                params,
-                vec![entry.root],
-                admission.request.plan_metrics,
-                &run_part,
-            )?,
+            };
+            match streamed {
+                Some(streamed) => streamed,
+                None => walk_statement(
+                    &view,
+                    plan,
+                    params,
+                    vec![entry.root],
+                    admission.request.plan_metrics,
+                    &run_part,
+                )?,
+            }
         }
     };
     result.stats = QueryStats::default();

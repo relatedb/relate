@@ -1,7 +1,8 @@
-//! The ordered index arms of the start-node candidate funnel (ADR-0853,
-//! ADR-0991): a range index's postings walked in key order, or a POINT
-//! index's tree walked in distance order, so an `ORDER BY … LIMIT` window
-//! can stop reading once it is full.
+//! The ordered index arms of the start-node candidate funnel (ADR-0853):
+//! a range index's postings walked in key order, or an id-ordered node walk,
+//! so an `ORDER BY … LIMIT` window can stop reading once it is full. The
+//! POINT index's distance order is the physical layer's streaming operator
+//! (ADR-1085), no longer an interpreter arm here.
 
 use std::collections::BTreeMap;
 
@@ -10,14 +11,13 @@ use relate_ir::{
     is_key, rejects_null_property, where_cannot_fail_over_vars, BinaryOp, Expr, NodePattern,
     PathPattern,
 };
-use relate_names::{LabelId, NamedToken, PropKeyId, SmallName};
+use relate_names::SmallName;
 
 use super::expr_safety::is_bare_node_scan_of;
 use super::fold::RowFold;
 use super::order::resolve_page_bounds;
 use super::order_basis::OrderBasis;
 use super::pushdown::{flatten_and_owned, parse_property_bound, BoundSide, Residual};
-use crate::graph::NEAREST_MAX_K;
 use crate::graph::{Extremum, OrderedPostedWalk, OrderedWalkStart};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -151,7 +151,7 @@ pub(crate) fn ordered_arm(
 fn basis_property_key(basis: &OrderBasis) -> Option<&SmallName> {
     match basis {
         OrderBasis::Property { key, .. } => Some(key),
-        OrderBasis::Id { .. } | OrderBasis::Nearest { .. } => None,
+        OrderBasis::Id { .. } => None,
     }
 }
 
@@ -234,8 +234,8 @@ pub(super) fn restore_folded_equality<'a>(
 }
 
 /// `USING SCAN` on the node pattern: every arm that serves the page from an
-/// index (nearest, range, distinct key, nullable prefix) declines, so the
-/// hinted clause runs the label scan. The arms are reached from different
+/// index (range, distinct key, nullable prefix) declines, so the hinted
+/// clause runs the label scan. The arms are reached from different
 /// entries (`ordered_start_source`, the distinct-key walk), so each consults
 /// this one fact.
 fn scan_hint_denies_index_arm(np: &NodePattern) -> bool {
@@ -298,172 +298,15 @@ pub(super) fn with_ordered_target<R>(
     })
 }
 
-/// ADR-1010's off switch for the filtered nearest page:
-/// `RELATE_POINT_FILTERED_NEAREST` set to any off spelling (`off`, `0`,
-/// `false`, `no`, case-insensitive) runs the ordinary plan, through the one
-/// vocabulary every on-by-default engine switch reads. A diagnostic, read
-/// per admission so one session can compare both plans; it dies with the
-/// arm.
-fn filtered_nearest_enabled() -> bool {
-    !crate::vector_config::off_spelling(
-        std::env::var("RELATE_POINT_FILTERED_NEAREST")
-            .ok()
-            .as_deref(),
-    )
-}
-
-/// Nearest can also handle a folded property map. The target checks the
-/// map before claiming the walker and again when opening the source.
+/// A window scan of the lazy folded property map: the where-clause must be
+/// absent and the pattern one classic single-node shape over the basis var.
 pub(super) fn is_window_scan_of(
     patterns: &[PathPattern],
     where_clause: Option<&Expr>,
     basis: &OrderBasis,
     params: &BTreeMap<String, Value>,
 ) -> bool {
-    let OrderBasis::Nearest { var, .. } = basis else {
-        return is_bare_node_scan_of(patterns, where_clause, basis.var(), params);
-    };
-    let [path] = patterns else {
-        return false;
-    };
-    where_clause.is_none()
-        && super::one_path::single_node_classic_shape(path)
-            .is_some_and(|node| node.variable.as_ref() == Some(var) && node.where_clause.is_none())
-}
-
-struct NearestFilter {
-    key: NamedToken<PropKeyId>,
-    want: Value,
-    budget: usize,
-}
-
-struct NearestTarget {
-    lid: LabelId,
-    kid: PropKeyId,
-    k: usize,
-    filter: Option<NearestFilter>,
-}
-
-fn nearest_target(
-    graph: &ExecGraph<'_>,
-    np: &NodePattern,
-    row: &Row,
-    params: &BTreeMap<String, Value>,
-    basis: &OrderBasis,
-) -> Option<NearestTarget> {
-    let OrderBasis::Nearest { var, key, .. } = basis else {
-        return None;
-    };
-    if np.labels.len() != 1
-        || scan_hint_denies_index_arm(np)
-        || np.where_clause.is_some()
-        || !id_walk::unbound_scan_eligible(graph, np, row, var)
-    {
-        return None;
-    }
-    let k = nearest_page(graph, params, basis)?;
-    let filter = if np.properties.is_some() {
-        if !filtered_nearest_enabled() {
-            return None;
-        }
-        // The planner folds WHERE n.flag = true into this same map.
-        let (label, name, expr) = np.single_label_single_prop()?;
-        let want @ Value::Bool(_) = expr.seek_value(params)? else {
-            return None;
-        };
-        Some((label, name, want))
-    } else {
-        None
-    };
-    let lid = graph.base().smallest_interned_pattern_bucket(&np.labels)?;
-    let kid = key.with_str(|name| graph.base().nearest_point_pair(lid, name))?;
-    let filter = if let Some((label, name, want)) = filter {
-        // Prefer a small equality seek. The estimate only prices the walk;
-        // it never establishes that enough matching points exist.
-        let count = label.with_str(|label| graph.equality_bucket_len(label, name, &want));
-        let budget = (count / 2).min(512);
-        if 4 * k > budget {
-            return None;
-        }
-        Some(NearestFilter {
-            key: relate_ir::pattern_prop_key(&np.prop_keys, name),
-            want,
-            budget,
-        })
-    } else {
-        None
-    };
-    Some(NearestTarget {
-        lid,
-        kid,
-        k,
-        filter,
-    })
-}
-
-/// The rows a nearest page needs from the walk (`skip + limit`), resolved
-/// through the clause's one page-bound spelling; `None` for a page the walk
-/// does not serve (an unresolvable or empty page, or past the walk's bound).
-fn nearest_page(
-    graph: &ExecGraph<'_>,
-    params: &BTreeMap<String, Value>,
-    basis: &OrderBasis,
-) -> Option<usize> {
-    let OrderBasis::Nearest { skip, limit, .. } = basis else {
-        return None;
-    };
-    let bounds = resolve_page_bounds(graph, params, skip.as_deref(), Some(limit)).ok()?;
-    bounds
-        .window()
-        .map(std::num::NonZeroUsize::get)
-        .filter(|k| *k <= NEAREST_MAX_K)
-}
-
-pub(super) fn nearest_arm(
-    graph: &ExecGraph<'_>,
-    np: &NodePattern,
-    row: &Row,
-    params: &BTreeMap<String, Value>,
-    basis: &OrderBasis,
-) -> Option<Vec<NodeId>> {
-    let OrderBasis::Nearest { origin, .. } = basis else {
-        return None;
-    };
-    let epoch = graph.base().write_epoch_snapshot();
-    let NearestTarget {
-        lid,
-        kid,
-        k,
-        filter,
-    } = nearest_target(graph, np, row, params, basis)?;
-    let Value::Point(origin) = crate::eval::eval_bound(origin, graph, row, params)? else {
-        return None;
-    };
-    // Each prefix includes all ties at its outer distance. Only a full
-    // filtered page proves later points (and null distances) cannot enter.
-    let mut ask = if filter.is_some() { 4 * k } else { k };
-    loop {
-        let mut ids =
-            graph
-                .base()
-                .nearest_point_ids(lid, kid, graph.snapshot_ts(), &origin, ask, epoch)?;
-        if let Some(filter) = &filter {
-            ids.retain(|&id| graph.node_prop_eq(id, &filter.key, &filter.want));
-            if ids.len() < k {
-                ask *= 4;
-                if ask > filter.budget || !graph.exact_degree_still_valid(epoch) {
-                    return None;
-                }
-                continue;
-            }
-        }
-        if !graph.exact_degree_still_valid(epoch) {
-            return None;
-        }
-        // One served page, however many prefixes it took to fill (ADR-0957).
-        graph.base().record_point_read(lid, kid);
-        return Some(ids);
-    }
+    is_bare_node_scan_of(patterns, where_clause, basis.var(), params)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -618,8 +461,7 @@ fn nullable_prefix(
 }
 
 /// The ordered arms of the start-node funnel, in preference order: the
-/// POINT index's nearest walk, the range index's ordered property walk, the
-/// id-ordered node walk. `None` when the window's basis has no arm that
+/// range index's ordered property walk, the id-ordered node walk. `None` when the window's basis has no arm that
 /// serves this pattern, and the funnel runs as before.
 pub(crate) fn ordered_start_source(
     graph: &ExecGraph<'_>,
@@ -633,10 +475,6 @@ pub(crate) fn ordered_start_source(
     let Some(basis) = window else {
         return Ok(None);
     };
-    if let OrderBasis::Nearest { .. } = basis {
-        let ids = crate::ctx::phase_seek(|| Ok(nearest_arm(graph, np, row, params, basis)))?;
-        return Ok(ids.map(StartSource::Ids));
-    }
     if residual.conjuncts.is_empty() {
         if let Some(ids) =
             crate::ctx::phase_seek(|| nullable_prefix(params, graph, np, row, basis))?
@@ -738,7 +576,6 @@ pub(crate) fn is_ordered_node_scan(
                     id_walk::ID_WALK_CHUNK,
                 )
         }
-        OrderBasis::Nearest { .. } => nearest_target(graph, node, row, params, &basis).is_some(),
         OrderBasis::Property { .. } => {
             let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
             serves_nullable_first_page(graph, node, row, where_clause, params, &basis)

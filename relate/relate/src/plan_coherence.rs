@@ -136,14 +136,6 @@ pub(crate) struct AdmittedPlan {
 }
 
 impl AdmittedPlan {
-    pub(crate) fn new(logical: Arc<LogicalPlan>, coherence: PlanCoherence) -> Self {
-        Self {
-            logical,
-            coherence,
-            physical: None,
-        }
-    }
-
     pub(crate) fn with_physical(
         logical: Arc<LogicalPlan>,
         coherence: PlanCoherence,
