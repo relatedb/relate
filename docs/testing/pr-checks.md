@@ -97,6 +97,7 @@ so re-check it against the files when it matters.
 | `release-dryrun-t2.yml` | schedule (nightly), merge queue, dispatch, and PRs to `main` editing it | its own files, `distribution/install.ps1` | Runs on a PR only for those paths (heavier tier: install.ps1 on Windows, crates built from archives, sdist install; 45-minute budget per job, ADR-0971) |
 | `mixpanel-probe.yml` | opened, synchronize, reopened, ready_for_review; base `main` | `surfaces/relate-feedback/**`, CLI telemetry | Runs (live network write) |
 | `review-scripts-test.yml` | default | `scripts/**`, `.github/scripts/**` and related | Runs |
+| `espidf-check.yml` | opened, synchronize, reopened, ready_for_review; base `main` | `relate/**`, the Cargo manifests and lockfile, the atomics seam script and its test, the workflow | All three jobs (the atomics source guard and the ESP32-S3 and ESP32-P4 compile jobs) are skipped and run when the PR is ready. No `labeled` trigger, so the jobs keep static names and a Dependabot PR's `full-ci` label does not start them (the next push does) |
 | `zizmor.yml` | default | `.github/**`, `scripts/zizmor_ratchet.py` | Runs (static scan, about a second; fails on a finding the baseline does not accept, ADR-0980) |
 | `gitleaks.yml` | default | all | Runs (about ten seconds; scans the PR's own commits for secrets, findings redacted, ADR-0981) |
 | `third-party-licenses.yml` | default | lockfile, `deny.toml`, `about.toml`, notices | Runs |
