@@ -408,7 +408,7 @@ fn archive_bytes(snapshot: &Snapshot) -> Result<Vec<u8>> {
             bytes.len()
         )));
     }
-    Ok(lz4_flex::compress_prepend_size(&bytes))
+    Ok(lz4_flex::block::compress_prepend_size(&bytes))
 }
 
 /// LZ4's per-sequence expansion ceiling: a match copies at most 255 bytes
@@ -435,7 +435,7 @@ fn decompress_bounded(bytes: &[u8]) -> Result<Vec<u8>> {
             body.len(),
         )));
     }
-    lz4_flex::decompress_size_prepended(bytes)
+    lz4_flex::block::decompress_size_prepended(bytes)
         .map_err(|e| Error::storage(format!("rkyv snapshot decompression failed: {e}")))
 }
 

@@ -484,7 +484,7 @@ fn finish_counts(
 #[cfg(test)]
 mod tests {
     use rand::rngs::StdRng;
-    use rand::{Rng, SeedableRng};
+    use rand::{RngExt, SeedableRng};
     use relate_core::Value;
 
     use crate::exec::kernels::take_kernel_engagements;

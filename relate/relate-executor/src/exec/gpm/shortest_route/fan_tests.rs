@@ -4,7 +4,7 @@
 //! builder and shape table.
 
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use relate_core::Value;
 
 use crate::exec::test_support::{exec_autocommit, exec_write_uncommitted, Builder};

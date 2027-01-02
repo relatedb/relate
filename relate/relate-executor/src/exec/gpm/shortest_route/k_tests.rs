@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use relate_core::Value;
 use relate_ir::Direction;
 

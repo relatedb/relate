@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use rand::RngCore;
+use rand::Rng;
 
 /// A random UUID v4.
 pub fn uuid_v4() -> String {

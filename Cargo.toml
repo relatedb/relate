@@ -269,7 +269,7 @@ libc = "0.2"
 bytes = "1"
 url = "2"
 walkdir = "2"
-rand = "0.9"
+rand = "0.10"
 crc32fast = "1"
 dashmap = "6"
 rustc-hash = "2"
@@ -293,7 +293,7 @@ criterion = { version = "0.5", features = ["html_reports"] }
 tempfile = "3"
 # The default-allocator peak-RSS gate (relate/relate/tests/open_peak_rss_churn.rs):
 # test-only, so no shipped crate links it.
-mimalloc = "0.1"
+mimalloc = "3.7"
 
 # Every released native artifact (the CLI binary, the FFI cdylib behind the
 # Java/JS jars, the bolt/http/mcp servers) inherits this. Thin LTO + one
